@@ -19,18 +19,21 @@ const ENV_MODEL: &str = "CLOUDFLARE_MODEL";
 /// 大きめモデルを `/model` で選ぶ。
 /// (旧既定 `@cf/meta/llama-3.1-8b-instruct` は 2026-08 に Cloudflare で Deprecated → glm-4.7-flash、
 ///  さらに 2026-09 に GLM-5.3 系へ更新。glm-4.7-flash は Deprecated ではないが上位版に置換された。)
-const DEFAULT_MODEL: &str = "@cf/zai-org/glm-5.3-flash";
+/// 2026-11-20 に glm-5.3-flash が Cloudflare で廃止 (HTTP 410 Gone / code 5028) されたため、
+/// 公式が後継に挙げる同系フラッグシップ glm-5.3 へ変更。
+const DEFAULT_MODEL: &str = "@cf/zai-org/glm-5.3";
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。値は流動的なので best-effort。更新はリリース必要。
-/// 2026-11 現況 (developers.cloudflare.com/workers-ai/models/ カタログ実確認): GLM 5.3 系は据え置き、
-/// deepseek は v4.1-flash-1017 が最新、qwen3.8-27b / kimi-k2.7-code を追加。gpt-oss-120b は現行維持。
-/// glm-5.2 は上位版があるため落とした。
+/// 2026-11-29 現況 (Workers AI changelog 2026-11-05 の廃止告知 + カタログ): **glm-5.3-flash /
+/// kimi-k2.7-code は 2026-11-20 に廃止 (410 Gone)** のため削除。公式の後継推奨は frontier =
+/// deepseek-v4.1-flash-1017 / glm-5.3、小型 = gemma-4-26b-a4b-it / qwen3.8-27b。2026-11-12 追加の
+/// inkling-2-small (1M ctx・function calling、Workers Paid 必須) を追加。gpt-oss-120b は現行維持。
 const MODEL_DEFAULTS: &[&str] = &[
-    "@cf/zai-org/glm-5.3-flash",
     "@cf/zai-org/glm-5.3",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     "@cf/qwen/qwen3.8-27b",
-    "@cf/moonshotai/kimi-k2.7-code",
+    "@cf/google/gemma-4-26b-a4b-it",
+    "@cf/thinkingmachines/inkling-2-small",
     "@cf/openai/gpt-oss-120b",
 ];
 

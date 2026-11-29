@@ -8,15 +8,16 @@ use crate::config::{AiConfig, LogConfig, OptionLists};
 const MAX_HISTORY_TURNS: usize = 8;
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。値は流動的なので best-effort。更新はリリース必要。
-/// 2026-11 現況 (aistudio.google.com/docs/models + gemini-cli 0.69.0 同梱 slug): Flash は
-/// gemini-3.8-flash / gemini-3.6-flash が Stable、Flash-Lite は gemini-3.5-flash-lite、Pro は
-/// 3.1-pro-preview が CLI 露出の最新。Gemini 4 系 (argon 等) は Gemini CLI 側が「最適化していない、
+/// 2026-11-29 現況 (gemini-cli 0.71.1 の `packages/core/src/config/models.ts` + geminicli.com の
+/// configuration reference): Flash は gemini-3.8-flash (LATEST) / gemini-3.5-flash (BASE)、Flash-Lite は
+/// gemini-3.5-flash-lite、Pro は 3.1-pro-preview が CLI 露出の最新。gemini-3.6-flash は CLI 同梱定義にも
+/// 公式 docs にも無いため落とした。Gemini 4 系 (argon 等) は Gemini CLI 側が「最適化していない、
 /// Antigravity を使え」と案内しているため gemini backend には載せない (antigravity 側に置く)。
 /// 2.5 系は 2026-12-01 に 3.5-flash-lite / 3.8-flash へ自動ルーティングされる。
 const MODEL_DEFAULTS: &[&str] = &[
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
-    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
 ];
 

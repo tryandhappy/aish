@@ -160,7 +160,7 @@ aish --ai gemini
 # install: curl -fsSL https://antigravity.google/cli/install.sh | bash
 
 aish --ai antigravity
-aish --ai antigravity --model gemini-4-argon --effort high
+aish --ai antigravity --model gemini-4-neon --effort high
 ```
 
 ### Qwen

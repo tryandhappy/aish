@@ -9,13 +9,16 @@ const MAX_HISTORY_TURNS: usize = 8;
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。値は流動的なので best-effort。更新はリリース必要。
 /// plus/flash は date-stamped 実体へ解決するローリング tier エイリアス (陳腐化しにくい)。
-/// 2026-11 現況 (qwen-code 0.28.0 同梱の model 一覧): coder 系は plus (1M ctx) / next (262k) / flash、
-/// Coding Plan (API key) 向け汎用フラッグシップとして `qwen3.8-max` を末尾に追加 (Qwen OAuth では不可)。
+/// 2026-11-29 現況: coder 系は plus (1M ctx) / next (262k) / flash を維持。汎用は Alibaba Model Studio
+/// の現行推奨 (2026-11-27 更新) に合わせ、フラッグシップ `qwen4-max` と標準 `qwen3.7-plus`
+/// (Qwen Code docs の Coding Plan 一覧にも掲載) に入れ替え。旧 `qwen3.8-max` は Model Studio で
+/// 「Older models」扱いになったため落とした (廃止ではない)。汎用系は API key 利用時のみ。
 const MODEL_DEFAULTS: &[&str] = &[
     "qwen3-coder-plus",
     "qwen3-coder-next",
     "qwen3-coder-flash",
-    "qwen3.8-max",
+    "qwen4-max",
+    "qwen3.7-plus",
 ];
 
 /// Qwen Code CLI backend。

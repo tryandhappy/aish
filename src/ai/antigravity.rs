@@ -14,15 +14,17 @@ const EFFORT_DEFAULTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。agy は Gemini CLI の後継で
 /// Gemini 系モデルを使う。値は流動的なので best-effort (`agy models` で最新を確認)。更新はリリース必要。
-/// 2026-11 現況: Antigravity のピッカーは Gemini 4 (Argon=AI Pro 以上 / Hydrogen=全プラン /
-/// Carbon=AI Ultra) と Gemini 3.8 Flash を提示。slug は Gemini API (aistudio.google.com/docs/models)
-/// の ID をそのまま採る (agy での slug 自体は未検証 — SPEC § 15.10)。effort は native `--effort`
+/// 2026-11-29 現況 (antigravity.google/docs/models): 現行は Gemini 4 Neon (新規会話の既定) / Carbon /
+/// Hydrogen (全プラン・無料枠既定) と Gemini 3.7/3.6 Flash・3.1 Pro。**Gemini 4 Argon と Gemini 3.8 Flash は
+/// 2026-11-30 に提供終了**と公式告知されたため落とした。slug は表示名の小文字ハイフン形を採る
+/// (公式 docs の例 `--model gemini-4-neon-xhigh` と整合。docs は ID 一覧を載せず `agy models` を
+/// 案内するのみで、各 slug 自体は未検証 — SPEC § 15.10)。effort は native `--effort`
 /// で持つため、agy が model slug に effort を焼く形式でも素の gemini slug を使う。
 /// Claude Opus/Sonnet 5.5 も選べるが agy 側 slug が不明のため載せない。
 const MODEL_DEFAULTS: &[&str] = &[
-    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-4-carbon",
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
 ];
 
