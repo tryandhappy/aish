@@ -258,7 +258,7 @@ backend = "nvidia"
 | `/help` | 使えるコマンド一覧 |
 | `/model [名前]` | AI モデルを設定。引数なしでピッカー、`-` / `clear` でクリア |
 | `/effort [レベル]` | 推論エフォートを設定（claude / codex / copilot / antigravity）。ピッカー / クリアは同様 |
-| `/ai <名前>` | AI backend を切替（例: `/ai codex`） |
+| `/ai [名前]` | AI backend を切替（例: `/ai codex`）。引数なしで候補ピッカー |
 | `/clear` | 現在の backend の会話 / セッションをリセット |
 
 ## キー操作

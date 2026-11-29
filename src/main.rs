@@ -332,6 +332,13 @@ fn run_option_picker(
     }
 }
 
+/// `/ai` 引数なしピッカーの候補 (native 全種 → generic registry 順 = `--list-ai` と同順)。
+fn ai_picker_kinds() -> Vec<ai::BackendKind> {
+    let mut kinds: Vec<ai::BackendKind> = ai::BackendKind::all_native().to_vec();
+    kinds.extend(ai::BackendKind::all_generics());
+    kinds
+}
+
 /// aish プロンプト入力が slash command か判定し、該当すれば処理する。
 /// 戻り値:
 ///   `None` — slash command ではない (通常の AI プロンプトとして送信せよ)
@@ -357,7 +364,7 @@ fn try_handle_slash_command(
              /effort [<level>]        set reasoning effort (no value = pick from list, `-`/`clear` = clear)\n\
              /model  [<name>]         set model (no value = pick from list, `-`/`clear` = clear)\n\
              /clear                   clear conversation history / session\n\
-             /ai     <NAME>           switch AI backend (built-in: {}, or any [[ai.providers]] name)",
+             /ai     [<NAME>]         switch AI backend (no value = pick from list; built-in: {}, or any [[ai.providers]] name)",
             native_backend_names()
         )),
         "effort" => Some(run_option_picker(
@@ -384,15 +391,23 @@ fn try_handle_slash_command(
             Some("history cleared".to_string())
         }
         "ai" => {
-            let Some(v) = value else {
-                return Some(format!(
-                    "/ai requires a backend name (built-in: {}, or any [[ai.providers]] name)",
-                    native_backend_names()
-                ));
-            };
-            let new_kind = match ai::BackendKind::parse(v) {
-                Ok(k) => k,
-                Err(e) => return Some(format!("/ai: {e}")),
+            let new_kind = match value {
+                Some(v) => match ai::BackendKind::parse(v) {
+                    Ok(k) => k,
+                    Err(e) => return Some(format!("/ai: {e}")),
+                },
+                // 引数なし = 対話ピッカー (§ 15.12)。候補は `--list-ai` と同じ
+                // native 全種 + generic registry 順。インストール確認は選択後の 1 件だけ
+                // (全候補の `--version` 実行は遅いので開く時には走らせない)。
+                None => {
+                    let kinds = ai_picker_kinds();
+                    let items: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
+                    let cur_idx = kinds.iter().position(|k| k == kind);
+                    match ui::show_picker("/ai", &items, cur_idx) {
+                        Some(i) => kinds[i],
+                        None => return Some("ai: (unchanged)".to_string()),
+                    }
+                }
             };
             if new_kind == *kind {
                 return Some(format!("ai: already using {}", new_kind.as_str()));
@@ -1009,7 +1024,7 @@ SLASH COMMANDS (aish プロンプトに入力):
     /effort [LEVEL]        reasoning effort を変更 (引数なし=候補ピッカー、`-`/`clear`=クリア)
     /model  [NAME]         モデルを変更 (引数なし=候補ピッカー、`-`/`clear`=クリア)
     /clear                 会話履歴 / セッションをクリア
-    /ai     <KIND>         AI バックエンドを切り替え ({natives}, または config の provider 名)
+    /ai     [KIND]         AI バックエンドを切り替え (引数なし=候補ピッカー。{natives}, または config の provider 名)
 
 EXAMPLES:
     aish                                # ローカルシェルを Claude で

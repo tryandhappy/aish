@@ -258,7 +258,7 @@ Type these at the start of the `Ctrl+/` prompt:
 | `/help` | List available commands |
 | `/model [name]` | Set the AI model. No argument opens a picker; `-` or `clear` clears it |
 | `/effort [level]` | Set the reasoning effort (claude / codex / copilot / antigravity). Same picker / clear rules |
-| `/ai <name>` | Switch AI backend (e.g. `/ai codex`) |
+| `/ai [name]` | Switch AI backend (e.g. `/ai codex`). No argument opens a picker |
 | `/clear` | Reset the current backend's conversation/session |
 
 ## Key Operations

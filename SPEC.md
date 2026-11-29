@@ -135,7 +135,7 @@ CLI SSH + AI (Claude Code) ツール。クライアント側の Claude Code か�
 | `/effort [LEVEL]` | reasoning effort を runtime 変更（次回 send 以降）。引数なし=候補ピッカー（§15.12）、`-`/`clear`=クリア、その他=検証せず set。gemini/qwen/cursor は保存のみ（antigravity/grok は native 適用） |
 | `/model [NAME]` | モデルを runtime 変更（session/history 維持）。引数の扱いは `/effort` と同じ |
 | `/clear` | 会話履歴/セッションをクリア。claude/codex/cursor/copilot/generic(native resume) は session_id を None、gemini/qwen/cloudflare/nvidia/antigravity/grok/generic(非 native) は内部 history を空に |
-| `/ai <NAME>` | backend 切替。`create_backend` で新規構築し現セッション破棄 |
+| `/ai [NAME]` | backend 切替。`create_backend` で新規構築し現セッション破棄。引数なし=候補ピッカー（§15.12。native 全種 + generic、現 backend を初期選択、取消は変更なし） |
 | `/<unknown>` | 未知なら入力をそのまま AI へ（`/root/test.txt` 等も AI に届く） |
 
 ### 5.5 シグナル
@@ -599,6 +599,7 @@ backend = "nvidia"     # NVIDIA NIM (認証は環境変数: NVIDIA_API_KEY)
 
 - **`ui::show_picker` は confirm と同型: main スレッドが fd0 を直接読む同期ブロッキング関数**。`/model` `/effort` は main loop の `AiPrompt` arm 内（入力スレッドが `rearm_on_drop` guard で parked 中）で処理するので、`InputEvent`/`InputRequest` チャネル経由にしない。**termios は触らない**（raw はセッション維持）。stdout 専用で PTY に書かない。表示中は同スレッドが drain しないので PTY の上書きは起きず、専用抑制フラグも不要。
 - **描画モデル**: 先に `\n`×`total_lines` で領域確保（最下行なら scroll を先に発生）→ `\x1b[<total_lines>A` で原点へ。`render_picker` は原点開始・**最終行末で止まる**（末尾改行を出さない = 予約超え scroll を起こさない）。再描画は `picker_move_to_origin`（`\x1b[<L-1>A\r`）。終了時は原点 + `\x1b[0J` 消去（後続の `print_slash_result` が原点から出す）。**DECSTBM 不使用**（minibuffer と同じ理由）。長い候補は簡易ビューポート（可視 = 端末高 − 2）。
+- **`/ai` 引数なしも同じピッカーを使う（2026-11）**: 候補は `main::ai_picker_kinds`（`all_native()` → `all_generics()` = `--list-ai` と同順）、現 backend を初期選択、取消は `ai: (unchanged)`。**候補はインストール有無で絞らない**（全候補の `--version` 実行は Node 製 CLI が多く秒単位で遅いため。確認は選択後の 1 件だけ = `/ai <NAME>` と同じ経路で、未インストールなら従来のエラー文言）。`(default)` 疑似エントリは無い（backend にクリアの概念が無い）。
 - **キー**: ↑↓=移動（クランプ、wrap なし）、Home/End=端、Enter=確定、**Esc / Ctrl+C / Ctrl+D=取消**（confirm と揃える）。他は無視。**ナビは純関数 `picker_step` に分離し golden test**（`picker_step_navigation`）。
 - **候補解決**: trait `available_models` / `available_efforts` → `common::resolve_option_list`。優先順位・実行シェル・失敗時挙動は §11.4。取得コマンドは**ピッカーを開く時だけローカル実行**（起動時に走らせない。サーバ書き込み・承認フローと無関係）。
 - **model 組み込み既定（`MODEL_DEFAULTS`、§11.4）**: 動的取得は断念して静的リストを同梱（codex/copilot/cursor/gemini/qwen いずれも「stdout 1 行 1 モデル」の非対話一覧コマンドを持たない。copilot は未解決 Issue #700。**claude も同様で `--list-models` 相当が無い** — `--model` help は `fable`/`opus`/`sonnet` 等のエイリアスか `claude-fable-5` 等の正式名を渡せと言うだけ）。best-effort で**更新にはリリースが必要**。ユーザは `[ai.<backend>].models` で上書き可。**陳腐化対策として、CLI 側に「最新へ解決するエイリアス」がある backend は先頭にそれを並べる**（2026-08 導入）。適用状況:
