@@ -332,11 +332,37 @@ fn run_option_picker(
     }
 }
 
-/// `/ai` 引数なしピッカーの候補 (native 全種 → generic registry 順 = `--list-ai` と同順)。
+/// `/ai` ピッカーで先頭に並べる backend 名 (この順)。よく使う物を上に出すための表示順で、
+/// `--list-providers` の並びや自動検出順 (`ai::auto_detect_order`) とは独立 (ユーザ指示 2026-12)。
+/// gemini は個人向け提供が 2026-06 に終了したため後継の antigravity より下に置く
+/// (API キー / 企業ライセンスでは引き続き使えるので候補には残す)。
+const AI_PICKER_PRIORITY: &[&str] = &["claude", "codex", "antigravity", "gemini", "opencode"];
+
+/// 候補を「`priority` に挙げた名前 (その順) → 残り (元の順)」に並べ替える (純関数)。
+/// `priority` の名前が候補に無ければ飛ばす (opencode はユーザ設定次第で無いことがある)。
+fn prioritize_by_name<T: Copy>(
+    all: &[T],
+    name_of: impl Fn(&T) -> &str,
+    priority: &[&str],
+) -> Vec<T> {
+    let mut ordered: Vec<T> = priority
+        .iter()
+        .filter_map(|name| all.iter().find(|item| name_of(item) == *name).copied())
+        .collect();
+    ordered.extend(
+        all.iter()
+            .filter(|item| !priority.contains(&name_of(item)))
+            .copied(),
+    );
+    ordered
+}
+
+/// `/ai` 引数なしピッカーの候補。全 native + generic registry を `AI_PICKER_PRIORITY` の
+/// 順で先頭に寄せ、残りは `--list-providers` と同じ順 (native → generic registry 順) で続ける。
 fn ai_picker_kinds() -> Vec<ai::BackendKind> {
     let mut kinds: Vec<ai::BackendKind> = ai::BackendKind::all_native().to_vec();
     kinds.extend(ai::BackendKind::all_generics());
-    kinds
+    prioritize_by_name(&kinds, |k| k.as_str(), AI_PICKER_PRIORITY)
 }
 
 /// aish プロンプト入力が slash command か判定し、該当すれば処理する。
@@ -396,9 +422,9 @@ fn try_handle_slash_command(
                     Ok(k) => k,
                     Err(e) => return Some(format!("/ai: {e}")),
                 },
-                // 引数なし = 対話ピッカー (§ 15.12)。候補は `--list-ai` と同じ
-                // native 全種 + generic registry 順。インストール確認は選択後の 1 件だけ
-                // (全候補の `--version` 実行は遅いので開く時には走らせない)。
+                // 引数なし = 対話ピッカー (§ 15.12)。候補は native 全種 + generic registry を
+                // `AI_PICKER_PRIORITY` の順で先頭に寄せた並び。インストール確認は選択後の
+                // 1 件だけ (全候補の `--version` 実行は遅いので開く時には走らせない)。
                 None => {
                     let kinds = ai_picker_kinds();
                     let items: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
@@ -1179,6 +1205,54 @@ mod tests {
 
     fn to_args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn ai_picker_puts_priority_backends_first() {
+        // `/ai` ピッカーは claude → codex → antigravity → gemini → opencode を先頭に、
+        // 残りは元の順 (native → generic registry 順) で続ける。
+        let all = [
+            "claude",
+            "codex",
+            "gemini",
+            "qwen",
+            "cursor",
+            "antigravity",
+            "grok",
+            "kimi",
+            "opencode",
+        ];
+        let ordered = prioritize_by_name(&all, |s| s, AI_PICKER_PRIORITY);
+        assert_eq!(
+            ordered,
+            vec![
+                "claude",
+                "codex",
+                "antigravity",
+                "gemini",
+                "opencode",
+                "qwen",
+                "cursor",
+                "grok",
+                "kimi",
+            ]
+        );
+    }
+
+    #[test]
+    fn ai_picker_skips_missing_priority_and_keeps_every_candidate() {
+        // 優先名が候補に無くても (opencode 未登録など) 落とさず、重複も欠落もさせない。
+        let all = ["claude", "gemini", "qwen", "antigravity"];
+        let ordered = prioritize_by_name(&all, |s| s, AI_PICKER_PRIORITY);
+        assert_eq!(ordered, vec!["claude", "antigravity", "gemini", "qwen"]);
+
+        // 実際の native 候補: 先頭 4 つが指定順で、全種が 1 回ずつ含まれる。
+        let kinds = ai_picker_kinds();
+        let names: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        assert_eq!(&names[..4], ["claude", "codex", "antigravity", "gemini"]);
+        for k in ai::BackendKind::all_native() {
+            assert_eq!(kinds.iter().filter(|x| **x == k).count(), 1);
+        }
     }
 
     #[test]
