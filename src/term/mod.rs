@@ -46,12 +46,15 @@ fn take_resize_flag() -> bool {
 }
 
 /// DSR (Device Status Report) `\x1b[6n` の応答 `\x1b[{row};{col}R` をパースする。
-/// 受信バッファの末尾が `R` で、`[` 以降に `{row};{col}` の形が含まれること。
+/// 受信バッファの末尾が `R` で、**最後の** `[` 以降に `{row};{col}` の形が含まれること。
+/// 最初の `[` を起点にすると、応答より先にユーザが打った矢印キー (`\x1b[A`) や
+/// フォーカス通知 (`\x1b[I`) が混ざったときに `A\x1b[12;20` を数値化しようとして失敗し、
+/// カーソル復元位置が最下行フォールバックへ飛ぶ (2026-12 Neon レビュー指摘)。
 fn parse_dsr_response(buf: &[u8]) -> Option<(u16, u16)> {
     if !buf.ends_with(b"R") {
         return None;
     }
-    let lb = buf.iter().position(|&b| b == b'[')?;
+    let lb = buf.iter().rposition(|&b| b == b'[')?;
     let body = &buf[lb + 1..buf.len() - 1];
     let s = std::str::from_utf8(body).ok()?;
     let (r, c) = s.split_once(';')?;
@@ -79,9 +82,17 @@ mod tests {
 
     #[test]
     fn parse_dsr_response_with_leading_garbage() {
-        // ユーザがキーを打って混入したバイトが前に付くケース。`[` までは捨てて
-        // パースしたいが、現実装は最初の `[` を起点にするのでこのケースは通る。
+        // ユーザがキーを打って混入したバイトが前に付くケース。最後の `[` を起点に
+        // するので、手前のバイトは何であっても捨てられる。
         assert_eq!(parse_dsr_response(b"x\x1b[24;10R"), Some((24, 10)));
+    }
+
+    #[test]
+    fn parse_dsr_response_with_leading_escape_sequences() {
+        // 応答より先に矢印キー (`\x1b[A`) やフォーカス通知 (`\x1b[I`) が届いたケース。
+        // 手前のシーケンスにも `[` があるが、応答本体は最後の `[` 以降。
+        assert_eq!(parse_dsr_response(b"\x1b[A\x1b[12;20R"), Some((12, 20)));
+        assert_eq!(parse_dsr_response(b"\x1b[I\x1b[A\x1b[3;7R"), Some((3, 7)));
     }
 
     #[test]

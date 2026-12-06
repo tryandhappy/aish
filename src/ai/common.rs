@@ -354,10 +354,20 @@ pub(crate) fn run_cli_capture_stdout_env(
     );
     write_log(log_path, &format!("[prompt via stdin]\n{stdin_input}"));
 
+    // stdin への書き込みは専用スレッドで行う。ここで同期 `write_all` すると、子が stdin を
+    // 読み切る前に stdout/stderr へ大量に書いた場合 (読み取りスレッドは未起動)、
+    // 「親は stdin 書き込みで、子は出力書き込みで」互いにパイプ満杯で止まり、下の
+    // Ctrl+C 判定ループにも到達できない (prompt は端末コンテキスト込みで最大 1MB 級)。
+    // 子が読み切らずに終了した場合の BrokenPipe は無視する (原因は終了コードと stderr で
+    // 報告される)。スレッドは join しない: 孫プロセスが stdin を握ったまま残ると join が
+    // 戻らないため、書き込み完了 or エラーで自然終了させる。
     {
         let mut stdin = child.stdin.take().expect("stdin should be piped");
-        stdin.write_all(stdin_input.as_bytes())?;
-        // drop で close → EOF
+        let input = stdin_input.as_bytes().to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+            // drop で close → EOF
+        });
     }
 
     let child_stdout = child.stdout.take().unwrap();
@@ -594,6 +604,27 @@ mod tests {
         // 複数の独立オブジェクトが並んでいた場合、最初のバランス済みを返す。
         let s = r#"{"a":1}{"b":2}"#;
         assert_eq!(extract_json(s), Some(r#"{"a":1}"#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cli_does_not_deadlock_on_large_stdin_with_early_stderr() {
+        // 子が stdin を読む前に stderr へパイプ容量超を書き、その後 stdin を読み切る。
+        // 旧実装 (読み取りスレッド起動前の同期 write_all) は親子が互いのパイプ満杯で
+        // 止まり戻らなかった。回帰時にテストがハングしないよう別スレッド + タイムアウトで見る。
+        // stderr は 8MB: パイプ既定は 64KB だが、`head` の実装によっては F_SETPIPE_SZ で
+        // 上限 (Linux 既定 1MB) まで拡張するため、数百 KB では子が詰まらず再現しない (実測)。
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let input = "x".repeat(1024 * 1024);
+            let script = "head -c 8388608 /dev/zero >&2; cat >/dev/null; echo ok";
+            let args = vec!["-c".to_string(), script.to_string()];
+            let _ = tx.send(run_cli_capture_stdout("sh", &args, &input, &None));
+        });
+        let result = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("run_cli_capture_stdout がデッドロックした");
+        assert_eq!(result.unwrap().trim(), "ok");
     }
 
     #[test]

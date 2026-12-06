@@ -82,6 +82,8 @@ platform 層 / Windows（§ 15.13）:
 drain / 入力スレッド（§ 15.6）:
 - PTY 吸い出しは全て `pty_drain::drain_pty` 経由（手書き try_recv ループを再導入しない）。通常動作中は PTY 出力に独自文字列を挿入しない。
 - 入力スレッド再開は `InputGate` + `rearm_on_drop()` RAII guard（idle に戻る arm の入口で取得。手書き arm 呼び出しを増やさない）。
+- **`InputGate` の発行条件は「50ms 静音 または arm から 500ms 経過（`PASSTHROUGH_MAX_WAIT`）」**。上限を外すと連続出力中に入力スレッドが再開されず Ctrl+C / Ctrl+/ が効かなくなる。**`armed_at` を `note_pty_output` で更新しない**（上限が効かなくなる）。50ms 静音待ちも外さない（直前の `PassthroughEnded` を先に消費させる緩衝 — § 15.17）。
+- **AI CLI への stdin 書き込みは専用スレッド**（`run_cli_capture_stdout_env`）。読み取りスレッド起動前の同期 `write_all` に戻さない（大きな prompt + 子の先行出力でパイプが相互に詰まり Ctrl+C も効かなくなる）。書き込みスレッドは join しない（§ 15.17）。
 
 その他 UI（§ 15.8）:
 - AI 応答ラベルは `[backend/model/effort]> `（`print_ai_message` → 純関数 `format_backend_label`）。model/effort は明示選択済みの欄だけ `/` 連結し None 欄は省略（スピナー `Spinner::start` と同じ省略方針。CLI 内部デフォルトは取得不能なので表示しない）。ring_buffer 注釈の `[ai/<kind>]>`（`record_ai_exchange`）とは別物で書式を変えない。

@@ -5,6 +5,14 @@ use std::time::{Duration, Instant};
 /// Passthrough 入力リクエストの再発行が有効になる PTY 静音時間。
 const PASSTHROUGH_QUIET: Duration = Duration::from_millis(50);
 
+/// 静音を待つ上限。再 arm からこの時間が経てば、PTY 出力が流れ続けていても
+/// Passthrough を発行する。上限が無いと、出力が 50ms 以上途切れないコマンド
+/// (`yes`、ビルドログの連続出力等) の間は入力スレッドが永遠に再開されず、
+/// Ctrl+C も Ctrl+/ も効かなくなる (2026-12 Codex レビュー指摘)。
+/// 静音条件より十分長く取り、直前の `PassthroughEnded` を main loop が先に消費する
+/// 余裕 (二重発行の緩衝) を保つ。
+const PASSTHROUGH_MAX_WAIT: Duration = Duration::from_millis(500);
+
 /// パススルー入力スレッド再開の不変条件を 1 箇所に閉じ込める型。
 ///
 /// 「入力スレッドが idle に戻ったら、PTY 出力が 50ms 静音した時点で Passthrough
@@ -18,6 +26,9 @@ pub struct InputGate {
     pending: bool,
     /// 静音判定の基準時刻 (最後に PTY 出力を観測した時刻)
     last_pty_output: Instant,
+    /// 最後に arm した時刻 (静音待ち上限 `PASSTHROUGH_MAX_WAIT` の基準)。
+    /// PTY 出力では更新しない (更新すると上限が効かなくなる)。
+    armed_at: Instant,
     prompt_tx: mpsc::Sender<ui::InputRequest>,
 }
 
@@ -28,6 +39,7 @@ impl InputGate {
             idle: true,
             pending: true,
             last_pty_output: Instant::now(),
+            armed_at: Instant::now(),
             prompt_tx,
         }
     }
@@ -42,6 +54,7 @@ impl InputGate {
         self.idle = true;
         self.pending = true;
         self.last_pty_output = Instant::now();
+        self.armed_at = Instant::now();
     }
 
     /// Drop 時に必ず `arm_passthrough()` する RAII ガードを返す。
@@ -60,12 +73,14 @@ impl InputGate {
         self.last_pty_output = Instant::now();
     }
 
-    /// 発行条件 (pending && idle && 50ms 静音) が揃っていれば Passthrough を送信し
-    /// busy 状態へ遷移する。判定・送信・遷移を分離しないことで「fire したのに send
-    /// し忘れる」「send したのにフラグを倒し忘れる」を構造的に排除する。
+    /// 発行条件 (pending && idle && (50ms 静音 || arm から 500ms 経過)) が揃っていれば
+    /// Passthrough を送信し busy 状態へ遷移する。判定・送信・遷移を分離しないことで
+    /// 「fire したのに send し忘れる」「send したのにフラグを倒し忘れる」を構造的に排除する。
     /// send 失敗 (受信側 drop = 終了間際) でも遷移は行う (旧コード互換の `let _`)。
     pub fn maybe_request_passthrough(&mut self) {
-        if self.pending && self.idle && self.last_pty_output.elapsed() > PASSTHROUGH_QUIET {
+        let quiet = self.last_pty_output.elapsed() > PASSTHROUGH_QUIET;
+        let waited_long_enough = self.armed_at.elapsed() > PASSTHROUGH_MAX_WAIT;
+        if self.pending && self.idle && (quiet || waited_long_enough) {
             let _ = self
                 .prompt_tx
                 .send(ui::InputRequest::Passthrough(String::new()));
@@ -119,6 +134,29 @@ mod tests {
         gate.note_pty_output();
         gate.maybe_request_passthrough();
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn fires_after_max_wait_even_if_output_never_quiets() {
+        // 出力が途切れなくても、arm から上限時間が経てば発行する
+        // (連続出力中に入力スレッドが再開されない starvation の回帰防止)。
+        let (mut gate, rx) = gate_with_rx();
+        gate.armed_at = Instant::now() - (PASSTHROUGH_MAX_WAIT + Duration::from_millis(10));
+        gate.note_pty_output(); // たった今も出力があった (静音ではない)
+        gate.maybe_request_passthrough();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ui::InputRequest::Passthrough(_))
+        ));
+    }
+
+    #[test]
+    fn pty_output_does_not_extend_max_wait() {
+        // note_pty_output は静音タイマだけをリセットし、上限の基準 (armed_at) は動かさない。
+        let (mut gate, _rx) = gate_with_rx();
+        let armed = gate.armed_at;
+        gate.note_pty_output();
+        assert_eq!(gate.armed_at, armed);
     }
 
     #[test]
