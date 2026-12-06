@@ -49,7 +49,7 @@ pub fn check_installed(kind: BackendKind) -> bool {
         .unwrap_or(false)
 }
 
-/// 自動検出で試す native backend の優先順 (Claude Code → Codex → Gemini → Antigravity → 人気順)。
+/// 自動検出で試す native backend の優先順 (Claude Code → Codex → Antigravity → Gemini → 人気順)。
 /// REST backend (Cloudflare/Nvidia) は `binary()`="curl" でほぼ常に検出成功してしまい、
 /// かつ API key が必須なので自動選択から除外する (curl は AI CLI ではない)。
 /// Grok も除外する (バイナリ名 `grok` がコミュニティ製 `@vibe-kit/grok-cli` と衝突しうるため、
@@ -59,9 +59,11 @@ pub fn auto_detect_order() -> [BackendKind; 7] {
     [
         BackendKind::Claude,
         BackendKind::Codex,
-        BackendKind::Gemini,
-        // Antigravity は Gemini CLI の後継なので Gemini の直後に置く。
+        // Antigravity を Gemini より先に試す。Gemini CLI は 2026-06 に個人向け提供が終了し
+        // Antigravity CLI へ移行したため、両方入っている環境で動かない Gemini を選ばない
+        // (Gemini は有料 API キー / 企業ライセンスでは使えるので候補には残す)。
         BackendKind::Antigravity,
+        BackendKind::Gemini,
         BackendKind::Copilot,
         BackendKind::Cursor,
         BackendKind::Qwen,
@@ -83,8 +85,8 @@ pub fn install_guide(color: bool) -> String {
             "Codex",
             "https://learn.chatgpt.com/docs/codex/cli#getting-started",
         ),
-        ("Gemini", "https://github.com/google-gemini/gemini-cli"),
         ("Antigravity", "https://antigravity.google/docs/cli/install"),
+        ("Gemini", "https://github.com/google-gemini/gemini-cli"),
         (
             "GitHub Copilot",
             "https://docs.github.com/copilot/how-tos/set-up/install-copilot-cli",
@@ -126,7 +128,7 @@ mod tests {
 
     #[test]
     fn auto_detect_order_is_stable() {
-        // 検出順の不変条件を固定 (Claude Code → Codex → Gemini → 人気順)。
+        // 検出順の不変条件を固定 (Claude Code → Codex → Antigravity → Gemini → 人気順)。
         // REST backend (Cloudflare/Nvidia) は含めない。
         let order = auto_detect_order();
         assert_eq!(
@@ -134,8 +136,8 @@ mod tests {
             [
                 "claude",
                 "codex",
-                "gemini",
                 "antigravity",
+                "gemini",
                 "copilot",
                 "cursor",
                 "qwen"
@@ -170,6 +172,8 @@ mod tests {
         assert!(g.contains("\u{25B8} Claude Code"));
         // Claude が Codex より前 (人気順)。
         assert!(g.find("Claude Code").unwrap() < g.find("Codex").unwrap());
+        // Antigravity が Gemini より前 (auto_detect_order と同順)。
+        assert!(g.find("\u{25B8} Antigravity").unwrap() < g.find("\u{25B8} Gemini").unwrap());
         // color=false は ANSI を含まない。
         assert!(!g.contains('\x1b'), "no ANSI escapes when color=false");
         // color=true は ANSI (太字/淡色) を含む。
