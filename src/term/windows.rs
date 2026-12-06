@@ -21,7 +21,7 @@ use std::io::{self, Write};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     GetConsoleCP, GetConsoleMode, GetConsoleOutputCP, GetConsoleScreenBufferInfo,
     GetNumberOfConsoleInputEvents, GetStdHandle, ReadConsoleInputW, SetConsoleCP, SetConsoleMode,
@@ -295,8 +295,13 @@ pub fn read_stdin_byte(timeout_ms: i32) -> Option<u8> {
         };
         unsafe {
             let r = WaitForSingleObject(stdin_handle(), slice_ms);
+            if r == WAIT_FAILED {
+                // ハンドル異常 (親コンソール切断/クローズ等)。ここで continue すると
+                // 即座に失敗を繰り返し CPU 100% の無限スピンになるため、EOF 扱いで抜ける。
+                return None;
+            }
             if r != WAIT_OBJECT_0 {
-                continue; // timeout / 異常 → deadline 判定へ
+                continue; // timeout → deadline 判定へ
             }
         }
     }

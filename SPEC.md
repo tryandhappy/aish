@@ -672,8 +672,28 @@ minibuffer（Ctrl+/ の AI プロンプト入力）の ↑↓ 履歴を `~/.aish
 - **信頼の根幹には非関与**: PTY への書き込みはゼロ、stdout 描画も変更なし、ローカルファイル IO だけ。サーバ側には一切触れない。
 - **フォーマット不変条件**: 1 行 1 エントリのプレーンテキスト（bash HISTFILE 風で人間可読・grep 可）。プロンプトは複数行（Alt+Enter / bracketed paste）を含みうるので `encode_entry` で `\` → `\\` / 改行 → `\n`(2 文字) / `\r` → `\r` にエスケープしてから 1 行に畳む。`decode_entry` は逆変換で**決して失敗しない**（未知のエスケープは裸バックスラッシュごと文字どおり残す）。このエンコード規則は `history.rs` の純関数（`encode_entry`/`decode_entry`/`parse_history`/`serialize_history`/`needs_compaction`）だけが持ち、他所で書き換えない（golden test 対象）。将来メタデータが要れば JSONL 移行余地あり（serde_json は既存依存）だが現状は不要。
 - **書き込み**: 送信成功 & 隣接重複でない（既存の `history.last() != Some(&text)` 判定）ときだけ `append` で追記。行全体（エンコード + `\n`）を **1 回の `write` で書く**ことで複数 aish プロセスの追記が行内で混ざるのを防ぐ（`O_APPEND`）。**mutex を保持したままファイル IO しない**（ui.rs は lock 内で is_new 判定 → lock 外で `history::append`）。
-- **読み込み**: 起動時に一度だけ（`init`）。末尾 `max_entries` 件を返す。ファイル行数 > 2×max なら起動時に一度だけ末尾 max 件へ **同一ディレクトリ tmp + rename の原子置換で圧縮**（`update.rs` と同パターン）。read → rename の窓で他プロセスの追記 1 件が落ちうるが、履歴の best-effort 性質上許容する。セッション中の超過は放置（メモリはセッション寿命で有界）。**他プロセスの追記はライブ反映しない**（bash 同様、起動時読み込みのみ）。
+- **読み込み**: 起動時に一度だけ（`init`）。末尾 `max_entries` 件を返す。ファイル行数 > 2×max なら起動時に一度だけ末尾 max 件へ **同一ディレクトリ tmp + rename の原子置換で圧縮**（`update.rs` と同パターン）。**tmp 名は PID 付き（`history.<pid>.tmp`）で一意化**し、複数 aish の同時圧縮が固定名 `history.tmp` で衝突して破損ファイルに置換される事故を防ぐ（rename 失敗時は `remove_file` で tmp を掃除。2026-12 Neon/Codex 指摘）。read → rename の窓で他プロセスの追記 1 件が落ちうるが、履歴の best-effort 性質上許容する。セッション中の超過は放置（メモリはセッション寿命で有界）。**他プロセスの追記はライブ反映しない**（bash 同様、起動時読み込みのみ）。
 - **パーミッション**: Unix は**新規作成時のみ** 0600（`OpenOptionsExt::mode`）。プロンプトにパスワード等が入りうるため。既存ファイルの perms は触らない（bash 同様）。Windows はプロファイル ACL 任せ。
 - **失敗は全て silent**（`let _ =`。読めない・書けない・パーミッション）。best-effort 機能なので警告も出さない（`ai::common::write_log` と同方針）。`[history].enabled = false` でメモリ内のみ（従来動作）に戻せる。
 - **`--config <path>` に非連動**: 履歴パスは `[history].path` で独立指定（`[log].path` と同方針）。config ファイルの場所と履歴の場所は別概念のため。
 - **呼び出し点**: `main::run` の `Config::load` 直後、**入力スレッド spawn より前**に `ui::init_prompt_history(history::init(&config.history))` を一度だけ。`HISTORY_PATH`（`OnceLock<Option<PathBuf>>`）が None のとき `append` は no-op。
+
+### 15.17 AI レビュー起因の修正（2026-12、Gemini Neon / Codex）
+
+aish 自身を `agy`(Gemini 4 Neon) と `codex` の 2 エージェントに全体レビューさせ、両者の指摘を実コードで検証して本物と確定した分のうち、**局所かつ低リスクなもの**を修正した（設計変更が要る 1.2=kill/enter バイトの接続先依存化 / 継続行の未承認結合 / 連続出力での入力 starvation 等は別途方針決めの上で対応）。
+
+信頼の根幹（trust core）:
+- **resync 前の打ちかけ消去**: `conpty_sync::resync` を呼ぶ 3 経路（slash 結果表示後 / minibuffer キャンセル / AI 対話終了）で、resync の**前**に `kill_line()` を呼ぶ。Windows ローカルの resync は「実 cursor − anchor 行」ぶんの空 Enter 注入なので、打ちかけ（Ctrl+/ 前に打った未確定入力）が残っていると**最初の空 Enter がそれを submit**してしまう（`conpty_sync` 冒頭コメントの「空 Enter は入力行が空のときだけ」前提が破れる）。`kill_line` は改行を送らないので単体では何も実行しない＝安全。
+- **`ExecOutcome::AbortNoRefresh`**: Ctrl+/ の `WaitAborted` は従来 `ExecOutcome::Abort` に畳まれ `run()` 末尾の `resync`/`refresh_prompt` に到達していた。コマンドがまだ実行中かもしれない（対話確認で止まっている等）ため、ここで行消去キー + Enter を送ると**実行中コマンドの stdin を勝手に確定**させる。`AbortNoRefresh` を新設し、この経路では終了時の resync/refresh/drain を**一切行わず**即 `Finished` を返す（残り出力は main loop の drain が表示）。`Abort`(Ctrl+C=中断済みでプロンプト復帰済み) とは区別する。
+- **確認プロンプトの bracketed paste 破棄**: `read_confirm_key_impl` が `PasteStart`〜`PasteEnd` を丸ごと捨てる。貼り付け本文の空白は Space=Yes、先頭 `a` は All になり、未意図の実行/一括承認が起きるため（Codex 発見、Neon は見落とし）。
+- **win32-input-mode の Alt/Ctrl 付き印字を `Char` にしない**: `classify_win32_input_mode` の印字文字分岐で、`alt`/`ctrl` 修飾が立っていれば `None`→EscSeq に落とす（Unix の ESC 前置と等価）。さもないと確認プロンプトで `Alt+y`/`Alt+a`/`Ctrl+Space` が承認キーとして届く。**AltGr（RIGHT_ALT + LEFT_CTRL 同時）は欧州配列の正当な印字入力なので許可**（golden test: `win32_alt_ctrl_printable_is_not_char`）。
+
+認証情報 / 堅牢性:
+- **ログのトークンマスク + 0600**: `ai::common::write_log` は新規作成時 Unix 0600。CLI 引数ログは `redact_secrets`（`Bearer <token>`→`Bearer ***`）を通してから書く。`[log] enabled` 時に Cloudflare/NVIDIA の `Authorization: Bearer <SECRET>` が curl 引数として平文でログに残るのを防ぐ。
+- **`parse_ai_response_lossy` の複数候補試行**: `json_object_candidates` で釣り合う JSON オブジェクトを出現順に列挙し、最初に `AiResponse` へ parse できた物を採る。前置き文中の `{host}` 等でコマンド抽出が失敗するのを防ぐ。`extract_json`（最初の 1 個だけ）の契約は claude/cursor/grok/generic が依存するため**変えない**（別関数として追加）。
+- **`read_stdin_byte` の `WAIT_FAILED` で EOF 復帰**（Windows）: ブロッキング待ちで `WaitForSingleObject` が `WAIT_FAILED` を返したら `None`(EOF)。親コンソール切断時に `continue` で CPU 100% 無限スピンになるのを防ぐ。
+- **履歴圧縮 tmp の PID 一意化**（§15.16 参照）。
+- **`pid_alive(0)` は false**: `kill(0, 0)` は自プロセスグループ宛てで常に成功するため、`AISH_PID=0` で nested 検出が誤爆するのを防ぐ。
+- **`scan_win32_input_mode` の carry は `SET.len()-1`**: トークン長は 8 byte。末尾 7 byte を残せば境界跨ぎを検出でき、完全一致トークンの二重検出も避けられる（旧コメントの「9 byte」は誤記だった。挙動は冪等なので従来も実害は無かったが正しい値に修正）。
+
+**未対応（設計判断が要る）**: 1.2（kill/enter バイトのクライアント OS 固定 → 接続先シェル依存へ）、継続行 `> ` での未承認コマンド結合、連続 PTY 出力時の入力スレッド starvation、確認待ち中の無制限 channel 蓄積、passive 完了検出の REPL 偽完了。これらは別 commit で方針を決めてから対応する。

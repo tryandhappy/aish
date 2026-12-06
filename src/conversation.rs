@@ -58,7 +58,12 @@ enum ExecOutcome {
     /// q: 残りを中止。実行済みがあれば AI に follow-up する。
     Quit,
     /// Ctrl+C / Ctrl+D: 残りを中止し、実行有無に関わらず AI に問い合わせない。
+    /// (コマンドは中断されプロンプトに復帰済みなので、対話終了時の refresh は行う)
     Abort,
+    /// Ctrl+/ で完了待ちを打ち切った (WaitAborted)。コマンドはまだ実行中かもしれないため、
+    /// Abort と違い**対話終了後の resync / refresh_prompt を行わない** (実行中コマンドの
+    /// stdin へ行消去キーや Enter を送らない = 信頼の根幹)。AI にも問い合わせない。
+    AbortNoRefresh,
 }
 
 /// AI 提案コマンドの Y/n/a 確認 1 回分の結果。
@@ -137,6 +142,9 @@ impl AiConversation<'_> {
         // 次ターン以降の send で各 backend に渡す user_prompt 元テキスト。
         // 初回はユーザ入力、follow-up は aish が生成した要約文。
         let mut last_prompt_for_annotation = initial_prompt.to_string();
+        // 直近のコマンド実行の抜け方。WaitAborted (AbortNoRefresh) のときは対話終了後の
+        // resync / refresh_prompt を抑止する (実行中コマンドへ書き込まない = 信頼の根幹)。
+        let mut last_outcome: Option<ExecOutcome> = None;
 
         // AIとの対話ループ: コマンド実行→結果をAIに送信→分析→繰り返し
         loop {
@@ -172,6 +180,7 @@ impl AiConversation<'_> {
                         ExecReport::PtyDied => return Ok(ConversationEnd::PtyDied),
                         ExecReport::Done { executed, outcome } => (executed, outcome),
                     };
+                    last_outcome = Some(outcome);
 
                     if !should_follow_up(&outcome, &executed, response.command_result_followup) {
                         break;
@@ -195,6 +204,19 @@ impl AiConversation<'_> {
             }
         }
 
+        // Ctrl+/ で完了待ちを打ち切った場合 (AbortNoRefresh)、コマンドはまだ実行中かも
+        // しれないので、以降の resync / refresh_prompt / drain を**一切行わない**
+        // (実行中コマンドの stdin へ行消去キーや Enter を送ると対話確認を勝手に確定させる
+        //  = 信頼の根幹に反する)。残り出力は main loop の drain が表示する。
+        if matches!(last_outcome, Some(ExecOutcome::AbortNoRefresh)) {
+            return Ok(ConversationEnd::Finished);
+        }
+
+        // 打ちかけ消去を resync より先に行う (信頼の根幹)。Windows ローカルの resync は
+        // 空 Enter 注入なので、先に打ちかけを消さないと最初の空 Enter が未承認の打ちかけ
+        // を submit する。kill_line は改行を送らないので単体では何も実行しない
+        // (実行済み経路では行が空なので no-op)。
+        self.pty.kill_line()?;
         // Windows ConPTY 再同期: 対話中に描いた AI 応答等の行数ぶん ConPTY モデルを
         // 進めてから refresh する。しないと refresh のプロンプト再描画 / 打ちかけ消去
         // (絶対座標) が AI 応答の行に当たって上書きする (SPEC § 15.8 Bug 2)。
@@ -427,7 +449,8 @@ impl AiConversation<'_> {
                     executed.push(format!("`{cmd}`"));
                     return Ok(ExecReport::Done {
                         executed,
-                        outcome: ExecOutcome::Abort,
+                        // コマンドが実行中かもしれないので、対話終了後の refresh を抑止する。
+                        outcome: ExecOutcome::AbortNoRefresh,
                     });
                 }
                 CommandWait::PromptReturned => {}
@@ -525,7 +548,7 @@ fn claude_error_hint(tag: &str) -> Option<&'static str> {
 /// - AI が `command_result_followup: false` を宣言: no (`Quit` でも no で一貫)。
 ///   実行結果は ring_buffer の未送信 cursor に残り、次のユーザ質問時に送られる。
 fn should_follow_up(outcome: &ExecOutcome, executed: &[String], followup: bool) -> bool {
-    if matches!(outcome, ExecOutcome::Abort) {
+    if matches!(outcome, ExecOutcome::Abort | ExecOutcome::AbortNoRefresh) {
         return false;
     }
     if executed.is_empty() {

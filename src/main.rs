@@ -876,6 +876,9 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                 // キャンセル直後に PassthroughEnded も届くが、両方で再 arm するのは
                 // 送信経路 (AiPrompt + PassthroughEnded) と同じ既存パターン。
                 let _rearm = gate.rearm_on_drop();
+                // 打ちかけ消去を resync より先に (信頼の根幹: resync の空 Enter 注入が
+                // 未承認の打ちかけを submit しないように)。kill_line は改行を送らない。
+                let _ = pty.kill_line();
                 // Windows ConPTY 再同期: minibuffer が実画面をスクロールさせた分の
                 // 行ズレを合わせてから refresh する (Unix では no-op)。
                 let _ = conpty_sync::resync(&mut pty, &pty_rx, &mut ring_buffer);
@@ -899,6 +902,11 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                     &mut ring_buffer,
                 ) {
                     ui::print_slash_result(&msg);
+                    // 打ちかけ消去を resync より先に行う (信頼の根幹)。Windows ローカルの
+                    // resync は実 cursor − anchor 行ぶんの空 Enter を注入するため、先に
+                    // 打ちかけを消しておかないと最初の空 Enter が未承認の打ちかけを submit
+                    // してしまう。kill_line は改行を送らないので単体では何も実行しない。
+                    let _ = pty.kill_line();
                     // Windows ConPTY 再同期: minibuffer + slash 結果表示の行ズレを
                     // 合わせてから refresh する (Unix では no-op)。
                     let _ = conpty_sync::resync(&mut pty, &pty_rx, &mut ring_buffer);

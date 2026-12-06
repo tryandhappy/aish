@@ -198,6 +198,11 @@ pub fn pid_alive(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else {
         return false;
     };
+    // pid 0 は `kill(0, 0)` が「自プロセスグループ全体」宛てになり常に成功するため、
+    // nested 検出で誤って「生存」と判定してしまう。0 は無効として扱う。
+    if pid == 0 {
+        return false;
+    }
     unsafe { libc::kill(pid, 0) == 0 }
 }
 

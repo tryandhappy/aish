@@ -57,16 +57,42 @@ pub(crate) fn write_log(log_path: &Option<String>, entry: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
     {
+        // ログに認証トークン等が混ざる可能性があるため所有者のみ読める 0600 で作る
+        // (既存ファイルの perm は変えない。新規作成時のみ)。
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(path) {
         let now = timestamp_local();
         let _ = writeln!(file, "=== {now} ===");
         let _ = writeln!(file, "{entry}");
         let _ = writeln!(file);
     }
+}
+
+/// ログ出力用に機密トークンをマスクする。`Bearer <token>` の直後のトークンを `***` に
+/// 置換する (AI ログ有効時に curl 引数等の `Authorization: Bearer <SECRET>` が平文で
+/// ファイルに残るのを防ぐ)。純関数、テスト対象。
+pub(crate) fn redact_secrets(s: &str) -> String {
+    const NEEDLE: &str = "Bearer ";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find(NEEDLE) {
+        out.push_str(&rest[..pos + NEEDLE.len()]);
+        let after = &rest[pos + NEEDLE.len()..];
+        // トークン本体 = 空白・クォート以外が続く範囲。そこまでを伏せる。
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+            .unwrap_or(after.len());
+        out.push_str("***");
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// ローカルタイムのタイムスタンプを返す (YYYY-MM-DD HH:MM:SS)
@@ -322,7 +348,10 @@ pub(crate) fn run_cli_capture_stdout_env(
             .join(" ");
         write_log(log_path, &format!("[env] {joined}"));
     }
-    write_log(log_path, &format!("{program} {}", shell_join(args)));
+    write_log(
+        log_path,
+        &redact_secrets(&format!("{program} {}", shell_join(args))),
+    );
     write_log(log_path, &format!("[prompt via stdin]\n{stdin_input}"));
 
     {
@@ -385,11 +414,33 @@ pub(crate) fn run_cli_capture_stdout_env(
     Ok(stdout)
 }
 
+/// テキスト中の「波括弧が釣り合う最外 JSON オブジェクト」を出現順に列挙する (純関数)。
+/// 前置き文に `{...}` (例: `replace {host} with ...`) が紛れても、後続の本命 JSON まで
+/// 順に試せるようにする (採用判定は呼び出し側の parse 成否)。`extract_json` の
+/// 「最初の 1 個だけ」契約は他 backend が依存しているため変えず、本関数を別途用意する。
+fn json_object_candidates(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if idx < search_from {
+            continue;
+        }
+        if ch == '{' {
+            if let Some(obj) = extract_json(&s[idx..]) {
+                out.push(obj);
+                search_from = idx + obj.len(); // この object 末尾まで飛ばす
+            }
+        }
+    }
+    out
+}
+
 /// 出力テキストから AiResponse を抽出する。JSON が見つからなければ全文を message としてフォールバック。
-/// JSON Schema 強制が無い backend で使う。
+/// JSON Schema 強制が無い backend で使う。前置き文中の `{...}` で誤抽出しないよう、
+/// 釣り合う JSON オブジェクト候補を出現順に試し、最初に AiResponse として parse できた物を採る。
 pub(crate) fn parse_ai_response_lossy(raw: &str) -> AiResponse {
-    if let Some(json_str) = extract_json(raw) {
-        if let Ok(resp) = serde_json::from_str::<AiResponse>(json_str) {
+    for cand in json_object_candidates(raw) {
+        if let Ok(resp) = serde_json::from_str::<AiResponse>(cand) {
             return resp;
         }
     }
@@ -543,6 +594,37 @@ mod tests {
         // 複数の独立オブジェクトが並んでいた場合、最初のバランス済みを返す。
         let s = r#"{"a":1}{"b":2}"#;
         assert_eq!(extract_json(s), Some(r#"{"a":1}"#));
+    }
+
+    #[test]
+    fn redact_secrets_masks_bearer_token() {
+        assert_eq!(
+            redact_secrets("curl -H 'Authorization: Bearer nvapi-secret123' url"),
+            "curl -H 'Authorization: Bearer ***' url"
+        );
+        // クォート無し (末尾) でもマスクする。
+        assert_eq!(
+            redact_secrets("Authorization: Bearer abc"),
+            "Authorization: Bearer ***"
+        );
+        // Bearer が無ければ素通り。
+        assert_eq!(redact_secrets("curl -X POST url"), "curl -X POST url");
+    }
+
+    #[test]
+    fn parse_lossy_skips_preamble_braces() {
+        // 前置き文中の {host} に惑わされず、後続の本命 JSON を採る (2.7 回帰防止)。
+        let raw = r#"Note: replace {host} with your host.
+{"message":"確認します","commands":[{"command":"ss -tlnp","risk":"Green"}]}"#;
+        let resp = parse_ai_response_lossy(raw);
+        assert_eq!(resp.message, "確認します");
+        assert_eq!(resp.commands.len(), 1);
+    }
+
+    #[test]
+    fn json_object_candidates_lists_in_order() {
+        let c = json_object_candidates("x {a} y {\"b\":2} z");
+        assert_eq!(c, vec!["{a}", r#"{"b":2}"#]);
     }
 
     #[test]

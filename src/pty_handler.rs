@@ -26,8 +26,9 @@ pub fn note_pty_output(chunk: &[u8]) {
 }
 
 /// carry + chunk を走査し、最後に現れた `\x1b[?9001h`/`l` の状態を返す (純関数)。
-/// carry は次回の走査用に「結合列の末尾 8 byte」へ更新される (トークン長 9 byte なので
-/// 完全一致が carry 内で二重検出されることはない)。
+/// トークン長は 8 byte。carry は次回の走査用に「結合列の末尾 (トークン長 − 1) byte」へ
+/// 更新する。境界を跨いだトークン (前チャンク末尾に 1〜7 byte) は再結合で検出でき、
+/// 完全一致トークンが末尾に来てもその最終 byte を残さないため carry 内での二重検出も起きない。
 fn scan_win32_input_mode(carry: &mut Vec<u8>, chunk: &[u8]) -> Option<bool> {
     const SET: &[u8] = b"\x1b[?9001h";
     const RESET: &[u8] = b"\x1b[?9001l";
@@ -42,7 +43,7 @@ fn scan_win32_input_mode(carry: &mut Vec<u8>, chunk: &[u8]) -> Option<bool> {
             result = Some(false);
         }
     }
-    let keep = combined.len().saturating_sub(8);
+    let keep = combined.len().saturating_sub(SET.len() - 1);
     combined.drain(..keep);
     *carry = combined;
     result

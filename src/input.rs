@@ -274,9 +274,17 @@ fn classify_win32_input_mode(params: &[u8]) -> Option<Tok> {
     }
     // 印字可能文字 (BMP)。非 BMP=サロゲート (1 record=1 UTF-16 unit) は稀なので None →
     // EscSeq にフォールバック (passthrough は raw で無事)。制約として文書化。
-    if let Some(c) = char::from_u32(uc) {
-        if !c.is_control() {
-            return Some(Tok::Char(c));
+    //
+    // Alt/Ctrl 付きの印字文字は Unix の ESC 前置と同じく None→EscSeq に落とす
+    // (さもないと確認プロンプトで `Alt+y`/`Alt+a`/`Ctrl+Space` 等が Tok::Char として届き、
+    //  意図せず承認/一括承認になる)。ただし AltGr (RIGHT_ALT + LEFT_CTRL) は欧州配列が
+    //  印字文字を生む正当な組み合わせなので許可する。
+    let altgr = (cs & RIGHT_ALT_PRESSED != 0) && (cs & LEFT_CTRL_PRESSED != 0);
+    if (!ctrl && !alt) || altgr {
+        if let Some(c) = char::from_u32(uc) {
+            if !c.is_control() {
+                return Some(Tok::Char(c));
+            }
         }
     }
     None
@@ -724,6 +732,17 @@ mod tests {
         assert_eq!(decode_all(b"\x1b[65;30;97;1;0;1_"), vec![Tok::Char('a')]);
         // space。
         assert_eq!(decode_all(b"\x1b[32;57;32;1;0;1_"), vec![Tok::Char(' ')]);
+    }
+
+    #[test]
+    fn win32_alt_ctrl_printable_is_not_char() {
+        // Alt+y (Cs=LEFT_ALT=2): Unix の ESC+y と同じく EscSeq に落とす (確認プロンプトの
+        // 誤承認防止)。Tok::Char('y') にしてはいけない。
+        assert_eq!(decode_all(b"\x1b[89;21;121;1;2;1_"), vec![Tok::EscSeq]);
+        // Ctrl+Space (uc=0x20, Cs=LEFT_CTRL=8): 印字扱いしない。
+        assert_eq!(decode_all(b"\x1b[32;57;32;1;8;1_"), vec![Tok::EscSeq]);
+        // AltGr (RIGHT_ALT|LEFT_CTRL = 1|8 = 9) は欧州配列の印字文字なので Char を通す。
+        assert_eq!(decode_all(b"\x1b[69;18;101;1;9;1_"), vec![Tok::Char('e')]);
     }
 
     #[test]

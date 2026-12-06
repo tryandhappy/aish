@@ -119,9 +119,13 @@ pub fn init(cfg: &HistoryConfig) -> Vec<String> {
 fn compact(path: &PathBuf, entries: &[String]) {
     let Some(parent) = path.parent() else { return };
     let _ = std::fs::create_dir_all(parent);
-    let tmp = path.with_extension("tmp");
+    // tmp 名は PID 付きで一意にする。固定名 `history.tmp` だと複数 aish の同時圧縮が
+    // 衝突し、一方が途中の破損ファイルで履歴を置換し得る (`update.rs` と同じ PID 付与方針)。
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if write_file_private(&tmp, serialize_history(entries).as_bytes()).is_ok() {
         let _ = std::fs::rename(&tmp, path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

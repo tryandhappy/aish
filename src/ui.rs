@@ -584,8 +584,24 @@ fn read_confirm_key_impl(has_remaining: bool) -> Option<ConfirmChoice> {
     // 入力の framing は crate::input に集約済み。ここは Tok を解釈するだけの薄い層。
     // Enter が制御文字フィルタに飲まれる順序トラップは next_event 側で型として解消済み。
     let mut src = StdinSource::new();
+    let mut pasting = false;
     loop {
         let ev = input::next_event(&mut src);
+        // bracketed paste の本文は承認キーとして解釈しない。貼り付けに含まれる空白は
+        // Space=Yes、先頭 'a' は All になり得るため、PasteStart〜PasteEnd は丸ごと捨てる
+        // (信頼の根幹: 貼り付けで意図せず実行/一括承認しない)。
+        match ev.tok {
+            Tok::PasteStart => {
+                pasting = true;
+                continue;
+            }
+            Tok::PasteEnd => {
+                pasting = false;
+                continue;
+            }
+            _ if pasting => continue,
+            _ => {}
+        }
         match ev.tok {
             Tok::Eof => return None,
             // Ctrl+C / Ctrl+D: 残り全部中止 + AI に問い合わせない (None = ReadLineCancelled)。
