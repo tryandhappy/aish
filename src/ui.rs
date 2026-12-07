@@ -110,6 +110,11 @@ pub enum InputRequest {
     ReadConfirmKey {
         has_remaining: bool,
     },
+    /// キー入力を待たずに aishプロンプト (minibuffer) を直接開く。確認プロンプトで
+    /// Ctrl+/ が押された後 (残りコマンド中止 → シェルプロンプト復帰後) に `InputGate` が
+    /// Passthrough の代わりに 1 回だけ発行する (§ 15.2)。結果は通常の Ctrl+/ と同じ
+    /// `AiPrompt` / `MinibufferCancelled` + `PassthroughEnded` で返る。
+    OpenMinibuffer,
 }
 
 pub fn build_color_start(color: &str) -> String {
@@ -523,6 +528,9 @@ pub enum ConfirmChoice {
     /// e/E: このコマンドを `show_command_editor` で編集してから再確認する
     /// (編集結果を再 vet → confirm prompt 再表示。§ 15.15)。
     Edit,
+    /// Ctrl+/: このコマンドを含む残りを中止し (AI に問わない = Ctrl+C と同じ)、
+    /// シェルプロンプト復帰後に aishプロンプトを開く (§ 15.2)。
+    OpenPrompt,
 }
 
 /// 文字の表示幅を返す（全角=2, 半角=1, 制御文字=0）
@@ -538,6 +546,7 @@ fn char_width(c: char) -> usize {
 ///
 /// 戻り値:
 /// - `Some(ConfirmChoice)`: ユーザが Y/N/A 相当のキーを押した
+///   (Ctrl+/ = `OpenPrompt`: 残り中止 + aishプロンプトを開く、も含む)
 /// - `None`: Ctrl+C / Ctrl+D (EOF) / ESC 単独 → 「残り全部キャンセル」
 ///
 /// 未知キー / 制御文字は無視して次のキーを待つ (打ち間違いで意図せず No に
@@ -617,6 +626,17 @@ fn read_confirm_key_impl(has_remaining: bool) -> Option<ConfirmChoice> {
                 let _ = stdout.write_all(b"\n");
                 let _ = stdout.flush();
                 return None;
+            }
+            // Ctrl+/: 残り全部中止 (AI に問わない) + aishプロンプトを開く。実行はしない
+            // (安全側)。Ctrl+C と同じく echo char が無いので、抜ける前に改行を出して
+            // 直後のシェルプロンプトリフレッシュが `Exec? ...` 行を上書きしないようにする。
+            // minibuffer はここでは開かない: main スレッドが対話を畳んでシェルプロンプトを
+            // 再表示した後、`InputRequest::OpenMinibuffer` で開く (描画の競合防止)。
+            Tok::Ctrl(0x1f) => {
+                let mut stdout = io::stdout();
+                let _ = stdout.write_all(b"\n");
+                let _ = stdout.flush();
+                return Some(ConfirmChoice::OpenPrompt);
             }
             // 単独 ESC = n と同じ (このコマンド 1 回分だけスキップ)。入力 char が
             // 無いので「スキップした」視覚表現として 'n' を echo (末尾 `\n` でプロンプト行はクリーン)。
@@ -791,6 +811,15 @@ fn show_picker_impl(title: &str, items: &[String], current: Option<usize>) -> Op
 pub fn passthrough_read(tx: &Sender<InputEvent>, input_bg: &str, aish_label: &str) {
     // rawモードはセッション全体で維持されているため、ここでは設定・復元しない
     passthrough_read_raw(tx, input_bg, aish_label);
+    let _ = tx.send(InputEvent::PassthroughEnded);
+}
+
+/// キー入力を待たずに aishプロンプトを開く (`InputRequest::OpenMinibuffer` 用)。
+/// パススルー中に Ctrl+/ を受けたときと同じ後始末 (`show_minibuffer` →
+/// `PassthroughEnded`) なので、main loop 側は通常の Ctrl+/ と区別なく扱える。
+pub fn open_minibuffer(tx: &Sender<InputEvent>, input_bg: &str, aish_label: &str) {
+    let mut stdout = io::stdout();
+    show_minibuffer(&mut stdout, tx, input_bg, aish_label);
     let _ = tx.send(InputEvent::PassthroughEnded);
 }
 

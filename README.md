@@ -281,6 +281,7 @@ Type these at the start of the `Ctrl+/` prompt:
 - `A` — run this and auto-approve the rest
 - `q` — cancel the rest
 - `Ctrl+C` / `Ctrl+D` — cancel the rest without asking the AI to follow up
+- `Ctrl+/` — cancel the rest and open the aish prompt to give the AI a new instruction
 
 When several commands are queued, `Enter` defaults to **All**; on the last/only command it defaults to **Yes**.
 

@@ -32,6 +32,9 @@ const PROMPT_REFRESH_WAIT: Duration = Duration::from_millis(200);
 pub enum ConversationEnd {
     /// 対話が正常に終了し、シェルプロンプトを復帰させた。
     Finished,
+    /// 確認プロンプトで Ctrl+/ が押された。残りコマンドは中止し、シェルプロンプトも
+    /// 復帰済み (`Finished` と同じ後始末)。呼び出し側は aishプロンプトを開くこと。
+    OpenPrompt,
     /// コマンド実行待ち中に子プロセスが死んだ (残り出力は drain 済み)。
     /// 呼び出し側は main loop を抜けること。
     PtyDied,
@@ -64,6 +67,10 @@ enum ExecOutcome {
     /// Abort と違い**対話終了後の resync / refresh_prompt を行わない** (実行中コマンドの
     /// stdin へ行消去キーや Enter を送らない = 信頼の根幹)。AI にも問い合わせない。
     AbortNoRefresh,
+    /// 確認プロンプトで Ctrl+/ : `Abort` と同じ (残り中止・AI に問わない・refresh する)
+    /// に加え、対話終了後に aishプロンプトを開く (`ConversationEnd::OpenPrompt`)。
+    /// 確認待ち = 実行中コマンドは無いので refresh してよい (`AbortNoRefresh` と別物)。
+    AbortOpenPrompt,
 }
 
 /// AI 提案コマンドの Y/n/a 確認 1 回分の結果。
@@ -82,6 +89,9 @@ enum ConfirmDecision {
     /// Ctrl+C / Ctrl+D: このコマンドを含む残り全部を中止し、AI に問い合わせない。
     /// (ESC はここではなく Skip = n と同じ「1 回分スキップ」に変更済み)
     AbortNoAi,
+    /// Ctrl+/: `AbortNoAi` と同じく残り全部を中止して AI に問い合わせず、対話終了後に
+    /// aishプロンプトを開く。
+    AbortOpenPrompt,
     /// e/E: このコマンドを編集してから再確認する (編集結果を再 vet → confirm prompt
     /// 再表示。§ 15.15)。実行/スキップ等の最終決定ではないので confirm ループ内で処理する。
     Edit,
@@ -228,6 +238,14 @@ impl AiConversation<'_> {
         // 消去し、打ちかけの勝手な実行を防ぐ (実行済み経路では行が空なので no-op)。
         self.pty.refresh_prompt()?;
         thread::sleep(PROMPT_REFRESH_WAIT);
+        // 確認プロンプトの Ctrl+/ は、下の drain でシェルプロンプトを表示し終えてから
+        // main loop に aishプロンプトを開かせる (通常の「シェルプロンプト上で Ctrl+/」と
+        // 同じ画面状態・同じ ConPTY anchor 条件に揃える)。
+        let end = if matches!(last_outcome, Some(ExecOutcome::AbortOpenPrompt)) {
+            ConversationEnd::OpenPrompt
+        } else {
+            ConversationEnd::Finished
+        };
         // 先頭の改行を表示からだけ除去してプロンプトだけ見せる (記録は完全)。
         // Windows では除去しない: resync 後の ConPTY は anchor 行の次からプロンプトを
         // 描く前提で行を数えており、先頭の \r\n を表示から畳むと実画面だけ 1 行
@@ -243,7 +261,7 @@ impl AiConversation<'_> {
                 ..Default::default()
             },
         )?;
-        Ok(ConversationEnd::Finished)
+        Ok(end)
     }
 
     /// スピナーを出しながら AI に 1 ターン送る。start / stop の対をここに閉じ、
@@ -347,6 +365,12 @@ impl AiConversation<'_> {
                     return Ok(ExecReport::Done {
                         executed,
                         outcome: ExecOutcome::Abort,
+                    });
+                }
+                ConfirmDecision::AbortOpenPrompt => {
+                    return Ok(ExecReport::Done {
+                        executed,
+                        outcome: ExecOutcome::AbortOpenPrompt,
                     });
                 }
                 ConfirmDecision::RunRest => approval = Approval::All,
@@ -543,12 +567,16 @@ fn claude_error_hint(tag: &str) -> Option<&'static str> {
 }
 
 /// コマンド実行後に結果を AI へ自動問い合わせ (follow-up) するかの判定 (純関数、テスト対象)。
-/// - `Abort` (Ctrl+C/Ctrl+D): 実行有無に関わらず常に no (AI に問わない)。
+/// - `Abort` (Ctrl+C/Ctrl+D) / `AbortNoRefresh` / `AbortOpenPrompt` (確認中の Ctrl+/):
+///   実行有無に関わらず常に no (AI に問わない)。
 /// - `executed` が空 (全スキップ / q 即中止): no。
 /// - AI が `command_result_followup: false` を宣言: no (`Quit` でも no で一貫)。
 ///   実行結果は ring_buffer の未送信 cursor に残り、次のユーザ質問時に送られる。
 fn should_follow_up(outcome: &ExecOutcome, executed: &[String], followup: bool) -> bool {
-    if matches!(outcome, ExecOutcome::Abort | ExecOutcome::AbortNoRefresh) {
+    if matches!(
+        outcome,
+        ExecOutcome::Abort | ExecOutcome::AbortNoRefresh | ExecOutcome::AbortOpenPrompt
+    ) {
         return false;
     }
     if executed.is_empty() {
@@ -585,6 +613,7 @@ fn wait_confirm_decision(input_rx: &mpsc::Receiver<ui::InputEvent>) -> ConfirmDe
                 ui::ConfirmChoice::All => return ConfirmDecision::RunRest,
                 ui::ConfirmChoice::Quit => return ConfirmDecision::QuitRest,
                 ui::ConfirmChoice::Edit => return ConfirmDecision::Edit,
+                ui::ConfirmChoice::OpenPrompt => return ConfirmDecision::AbortOpenPrompt,
             },
             // Ctrl+C / Ctrl+D: 残りすべてを中止し、AI に問い合わせない
             // (ESC は ConfirmChoice::No 経由で Skip = 1 回スキップに変更済み)
@@ -788,6 +817,13 @@ mod tests {
     }
 
     #[test]
+    fn confirm_open_prompt_is_abort_open_prompt() {
+        // Ctrl+/ = 残り中止 (AI 問い合わせなし) + 対話終了後に aishプロンプトを開く。
+        let rx = rx_with(vec![ui::InputEvent::Confirm(ui::ConfirmChoice::OpenPrompt)]);
+        assert_eq!(wait_confirm_decision(&rx), ConfirmDecision::AbortOpenPrompt);
+    }
+
+    #[test]
     fn cancel_is_abort_no_ai() {
         // Ctrl+C / Ctrl+D 由来の ReadLineCancelled は AbortNoAi (AI 問い合わせなし)。
         let rx = rx_with(vec![ui::InputEvent::ReadLineCancelled]);
@@ -821,6 +857,17 @@ mod tests {
         assert!(!should_follow_up(&ExecOutcome::Abort, &some, true));
         assert!(!should_follow_up(&ExecOutcome::Abort, &none, true));
         assert!(!should_follow_up(&ExecOutcome::Abort, &some, false));
+        // 確認プロンプトの Ctrl+/ (aishプロンプトを開く) も Abort と同じく常に no
+        assert!(!should_follow_up(
+            &ExecOutcome::AbortOpenPrompt,
+            &some,
+            true
+        ));
+        assert!(!should_follow_up(
+            &ExecOutcome::AbortOpenPrompt,
+            &none,
+            true
+        ));
         // executed 空は常に no。
         assert!(!should_follow_up(&ExecOutcome::Completed, &none, true));
         assert!(!should_follow_up(&ExecOutcome::Quit, &none, true));

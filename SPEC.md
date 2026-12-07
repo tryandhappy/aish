@@ -123,6 +123,7 @@ CLI SSH + AI (Claude Code) ツール。クライアント側の Claude Code か�
 | `Delete` (`\x1b[3~`) | カーソル位置文字削除 |
 
 ### 5.3 ReadLineモード（確認プロンプト応答）
+- 確認プロンプト（1 キー即確定）のキーは § 15.2。`Ctrl+/` は残りコマンドを中止して aishプロンプトを開く。
 - 矢印↑↓は履歴、編集キーは aishプロンプトと同等。`exit` で終了、他は `UserInput::ShellCommand` として PTY へ。
 
 ### 5.4 Slash command（aishプロンプト内）
@@ -212,7 +213,7 @@ trait `AiBackend` で対応:
 2. `commands` を番号付き全件表示。複数返っても 1 件ずつ確認。
 3. **各コマンドを 1 つずつ** `Exec? {cmd} [y/n/A/q/e]` で確認（キーの意味は §15.2）し、承認分を**そのまま** `<cmd>\n` で PTY に送信（変形・ラップしない＝透明性が信頼の根幹）。
 4. **完了待ちループ**（約 20ms 周期）: PTY ドレイン（表示 + ring 追記 + `PromptSniffer.feed()`）/ stdin→PTY 転送（ノンブロッキング。パスワード入力・Ctrl+C 中断可）/ SIGWINCH / 完了判定（`matches_prompt()` 真 + 200ms 静音）。
-5. 1 つも実行されず、または Ctrl+C/Ctrl+D 中止なら AI に問わず終了。
+5. 1 つも実行されず、または Ctrl+C/Ctrl+D 中止なら AI に問わず終了。確認中の Ctrl+/ も同じく中止し、終了後に aishプロンプトを開く（§15.2）。
 6. 1 つ以上実行し Ctrl+C/Ctrl+D 以外で抜けたら、各コマンド実行サマリ + 出力本体（`terminal` フェンス）を AI へ送信（`q` 中止時は「残りを中止した」旨に切替）。1 へ戻る。
 7. ループ終了後 PTY に `\n` を送りシェルプロンプト再描画。
 
@@ -253,7 +254,7 @@ trait `AiBackend` で対応:
 ## 8. スレッド構成
 
 - **PTY 読み取りスレッド**: `pty_reader.read(buf[4096])` ループ → `pty_tx`。EOF/エラーで `alive_tx.send(())`。
-- **入力スレッド**: `prompt_rx` から `Passthrough` / `ReadLine` を受け、`PassthroughEnded` / `Line` で通知。
+- **入力スレッド**: `prompt_rx` から `Passthrough` / `ReadLine` / `OpenMinibuffer`（確認プロンプトの Ctrl+/ 後に minibuffer を直接開く、§ 15.2）を受け、`PassthroughEnded` / `Line` で通知。
 - **メインループ**（約 1ms ポーリング）: ① SIGWINCH ② PTY ドレイン（minibuffer 中は描画抑制）③ 50ms 静音でステータスバー再描画 ④ 入力 idle + 同条件（または再 arm から 500ms 経過、§15.17）でリクエスト送信 ⑤ PTY 終了検知 ⑥ 入力イベント処理。
 
 ---
@@ -499,8 +500,13 @@ backend = "nvidia"     # NVIDIA NIM (認証は環境変数: NVIDIA_API_KEY)
 - **Enter は `b < 0x20` 判定より先に `Tok::Enter` に分類**（「Enter が効かない」回帰が過去 2 回。golden test `enter_is_not_swallowed_by_control_filter` 等で固定）。
 - **Enter は残コマンド有無で意味が変わる**（2026-11 ユーザ要望で再変更。経緯: 2026-08 に「複数時 Enter=All」→ 2026-09 に「意図しない一括承認を避けたい」で Enter=常に Yes へ撤回 → 2026-11 に **Enter=All を再採用**。今回は「Enter=残り全部、Space=このコマンド 1 件」を明確に分離することで『Enter 連打の暴発』懸念を Space への役割分担で吸収する、というユーザ判断）。**残コマンドあり → All（残り全部を自動承認）、最後／単一 → Yes（このコマンド 1 件だけ実行）**。プロンプトは残コマンドあり = `[y/n/A/q/e]`（**A 大文字=デフォルト=Enter**、y 小文字=このコマンド 1 件、**e=編集はキー列挙の末尾**）、最後／単一 = `[y/n/e]`（Enter=1 件実行、e は既に末尾）。echo は Enter 残あり=`A`／Enter 最後=`y`／Space=`y`（`echo_confirm` 自体は分岐を持たず、呼び出し側が渡す文字を変えてプロンプトのデフォルト表記と一致させる）。残コマンド有無は `InputRequest::ReadConfirmKey { has_remaining }`（`conversation` が `i+1 < total` を渡す）→ `read_confirm_key(has_remaining)` → `read_confirm_key_impl` の `Tok::Enter` 分岐で All/Yes を切り替える。**2026-09 の「`Tok::Enter` 無条件 Yes・`ReadConfirmKey` フィールド無し」は撤回**（`has_remaining` フィールドを復活）。`match_confirm_char` は Enter（`\n`/`\r`）/Space を扱わず（文脈依存のため `Tok::Enter`／`Tok::Char(' ')` 分岐で判定）、純粋な `y/n/a/q/e` 文字マップに限定。追加の 1 キー割り当て（Tab / Alt+Enter 等での All）は検討したが**見送り**（Shift+Enter/Ctrl+Enter は多くの端末で素の Enter と同一バイトで区別不可、aish は端末状態を変えない原則で kitty keyboard protocol 等を有効化しないため）。
 - **キー説明行（初回のみ・揮発）**: ブラケット `[y/n/A/q/e]` だけでは各キーの意味がパッと見で分からないという指摘（2026-09）に対し、**プロセス起動後、最初に確認プロンプトを描画する 1 回だけ**、淡グレー（`38;5;245`）の英語説明行 `  Enter=run all  Space=run  n=skip  q=abort  e=edit`（最後／単一は `  Enter=run  n=skip  e=edit`）を `Exec?` 行の**上**に出す。初回判定は `ui::CONFIRM_HELP_PENDING: AtomicBool`（初期 true）の `swap(false)` で行い、**永続化しない**（プロセスごとに true から始まる = 保存不要というユーザ指示）。e 編集後の再確認・2 個目以降のコマンド・次の AI ターンでは出ない。**説明行をプロンプトの上に置く**のは、確認プロンプトの末尾 `[options] ` の直後でカーソルがキー入力を待ち `echo_confirm` がその位置に echo するため（下に置くとカーソルの上下移動が必要になり、ConPTY 座標整合を崩さないという原則に反する）。実装は `build_confirm_prompt` の `show_help: bool` 引数（純関数・golden test 対象）で、`print_single_confirm_prompt` が `swap` の戻り値を渡す。
-- **キー semantics**: `y`/Space=実行、Enter=デフォルト（上記）、`n`=1 回スキップ、`a`=残り自動承認、`q`=残り中止（実行済みあれば AI follow-up）、`Ctrl+C`/`Ctrl+D`=残り中止かつ **AI に問わない**。**ESC 単独は `n` と同じ 1 回スキップ**（旧「残り全部キャンセル」から変更。**Ctrl+C 系 abort arm に戻さない**）。Quit と Abort の差は follow-up の有無のみ（`ExecOutcome::{Quit,Abort}`。Abort は executed 非空でも follow-up せず `break`）。
+- **キー semantics**: `y`/Space=実行、Enter=デフォルト（上記）、`n`=1 回スキップ、`a`=残り自動承認、`q`=残り中止（実行済みあれば AI follow-up）、`Ctrl+C`/`Ctrl+D`=残り中止かつ **AI に問わない**、`Ctrl+/`=残り中止（AI に問わない）+ aishプロンプトを開く。**ESC 単独は `n` と同じ 1 回スキップ**（旧「残り全部キャンセル」から変更。**Ctrl+C 系 abort arm に戻さない**）。Quit と Abort の差は follow-up の有無のみ（`ExecOutcome::{Quit,Abort}`。Abort は executed 非空でも follow-up せず `break`）。
 - **AI 応答の `command_result_followup: false` は実行後の AI 自動問い合わせ（follow-up）を抑制**（2026-07 追加）。「コマンドを教えてほしいだけ」のとき実行結果を AI に送り返す待ち時間が煩わしい、という要望に対し AI 自身が「出力確認が必要か」を毎ターン宣言する設計。`AiConversation::run` の follow-up 送信直前で `!response.command_result_followup → break`。**false のときは `q`（Quit）でも follow-up しない**（false = 一切 follow-up なしで一貫。Abort は従来どおり常になし）。**欠落時は true（従来動作）**: `#[serde(default)]` で、フラグを出さないモデル・lossy フォールバック（この場合 commands 空で follow-up 自体起きない）でも調査ループが壊れない後方互換。follow-up しなくても実行結果は ring_buffer の未送信 cursor に残り、次のユーザ質問時に terminal コンテキストとして送られる（情報は失われない）。承認ゲート Y/n/a/q は不変（信頼の根幹への影響なし）。
+- **Ctrl+/ = 残りコマンドを中止して aishプロンプトを開く**（2026-12 ユーザ要望。「提案を見て方針を変えたい／指示し直したい」ときに `Ctrl+C` → `Ctrl+/` の 2 手を 1 手にする）。中止の semantics は `Ctrl+C` と同一（このコマンドを含む残り全部を実行しない・実行済みがあっても AI に follow-up しない・対話終了 refresh は行う）で、実行済みコマンドの出力は ring_buffer の未送信 cursor に残り、開いた aishプロンプトで送る次の質問に同梱される。経路: `read_confirm_key_impl` の `Tok::Ctrl(0x1f)` → `ConfirmChoice::OpenPrompt`（Ctrl+C と同じく echo char が無いので抜ける前に `\n` を出す）→ `ConfirmDecision::AbortOpenPrompt` → `ExecOutcome::AbortOpenPrompt` → `run()` が通常の終了後始末（`kill_line` → `resync` → `refresh_prompt` → drain）を済ませて `ConversationEnd::OpenPrompt` を返す → main loop が `RearmOnDrop::open_minibuffer_next()` を呼び、`InputGate` が次の発行（50ms 静音 or 500ms 上限）を 1 回だけ `InputRequest::OpenMinibuffer` に差し替える → 入力スレッドが `ui::open_minibuffer`（`show_minibuffer` + `PassthroughEnded`）を実行。以降は通常の Ctrl+/ と同じイベント列（`AiPrompt` / `MinibufferCancelled` + `PassthroughEnded`）なので main loop 側に特例は無い。
+  - **入力スレッドが確認キー読み取りの場で直接 minibuffer を開かない理由**: その時点で main スレッドは対話を畳んで `refresh_prompt` + `DrainDisplay::Always` の drain を行うため、同時に minibuffer を描くと画面が競合する。また `show_minibuffer` は入口で `conpty_sync::set_anchor` を記録するが、確認プロンプト表示中は実 cursor ≠ ConPTY 内部 cursor（§ 15.14）で、anchor が壊れる。シェルプロンプト復帰後に開けば「シェルプロンプト上で Ctrl+/ を押した」のと同じ画面状態・同じ anchor 条件になる。
+  - **`InputGate::open_minibuffer` は再 arm で倒さない**: 対話の起点になった minibuffer が積んだ `PassthroughEnded` が main loop に残っており、`AiPrompt` arm の guard Drop の後にもう 1 回再 arm が挟まってから発行されるため。発行時の `mem::take` だけが消費する（テスト `open_minibuffer_next_fires_once_and_survives_rearm`）。
+  - **既知の制約**: Ctrl+/ から minibuffer が開くまで約 250ms（`PROMPT_REFRESH_WAIT` 200ms + 静音 50ms）。この間の先行入力は Unix では DSR 応答パース（`query_cursor_position_dsr`）のバッファに混入して捨てられる（シェルにも AI にも届かない = 安全側）。
+  - bracketed paste 本文中の 0x1f は他キーと同じく破棄。`[a]` 自動承認中は confirm prompt が出ないので対象外。実行完了待ち中の Ctrl+/（`WaitAborted`、§ 15.13）・`e` エディタ内の Ctrl+/（編集キャンセル → 再確認、§ 15.15）は別経路で挙動は変えていない。E2E（fake generic backend を PTY 駆動、2026-12）で「未実行のままシェルプロンプト復帰 → minibuffer が開く → 次の質問が AI に届く / ESC キャンセルでパススルー復帰」を確認。
 - **Ctrl+C/Ctrl+D キャンセルは抜ける前に必ず stdout へ `\n` を 1 つ出す**（`Tok::Eof` は対象外）。出さないと直後のリフレッシュが `Exec? …` 行を上書きして消す（過去バグ）。他キーは `echo_confirm` 末尾 `\n` でクリーン。
 - echo は押されたキー 1 文字を大小そのまま + `\n` で手動描画（raw mode で ECHO off のため）。Enter は `'Y'`、ESC は `'n'` を固定 echo、Space は UTF-8 デコード経由。**`echo_confirm` は `match` を持たず `write!("{c}\x1b[0m\n")` だけ。大小区別の分岐を足さない**（「押下が常に大文字化」旧バグと区別不能になる）。
 

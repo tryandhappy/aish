@@ -29,6 +29,10 @@ pub struct InputGate {
     /// 最後に arm した時刻 (静音待ち上限 `PASSTHROUGH_MAX_WAIT` の基準)。
     /// PTY 出力では更新しない (更新すると上限が効かなくなる)。
     armed_at: Instant,
+    /// 次の発行を Passthrough でなく `OpenMinibuffer` にするか (確認プロンプトの
+    /// Ctrl+/ 後)。発行時に 1 回だけ消費する。**再 arm では倒さない**: 対話前の
+    /// minibuffer が積んだ `PassthroughEnded` による再 arm が、発行前に必ず 1 回挟まるため。
+    open_minibuffer: bool,
     prompt_tx: mpsc::Sender<ui::InputRequest>,
 }
 
@@ -40,6 +44,7 @@ impl InputGate {
             pending: true,
             last_pty_output: Instant::now(),
             armed_at: Instant::now(),
+            open_minibuffer: false,
             prompt_tx,
         }
     }
@@ -81,9 +86,14 @@ impl InputGate {
         let quiet = self.last_pty_output.elapsed() > PASSTHROUGH_QUIET;
         let waited_long_enough = self.armed_at.elapsed() > PASSTHROUGH_MAX_WAIT;
         if self.pending && self.idle && (quiet || waited_long_enough) {
-            let _ = self
-                .prompt_tx
-                .send(ui::InputRequest::Passthrough(String::new()));
+            // 確認プロンプトの Ctrl+/ 後は、キー待ちの Passthrough でなく aishプロンプトを
+            // 直接開かせる (1 回だけ。静音待ち・上限の発行条件は Passthrough と共通)。
+            let request = if std::mem::take(&mut self.open_minibuffer) {
+                ui::InputRequest::OpenMinibuffer
+            } else {
+                ui::InputRequest::Passthrough(String::new())
+            };
+            let _ = self.prompt_tx.send(request);
             self.pending = false;
             self.idle = false;
         }
@@ -92,6 +102,14 @@ impl InputGate {
 
 /// `InputGate::rearm_on_drop` が返す RAII ガード。Drop で必ず再 arm する。
 pub struct RearmOnDrop<'a>(&'a mut InputGate);
+
+impl RearmOnDrop<'_> {
+    /// 次の入力リクエストを Passthrough でなく `OpenMinibuffer` にする (確認プロンプトの
+    /// Ctrl+/ 用)。発行タイミングは通常どおり Drop の再 arm → 静音判定に従う。
+    pub fn open_minibuffer_next(&mut self) {
+        self.0.open_minibuffer = true;
+    }
+}
 
 impl Drop for RearmOnDrop<'_> {
     fn drop(&mut self) {
@@ -181,6 +199,38 @@ mod tests {
         gate.maybe_request_passthrough();
         let _ = rx.try_recv();
         // arm を直接呼ばず guard のスコープ離脱だけで再 arm されること
+        {
+            let _rearm = gate.rearm_on_drop();
+        }
+        force_quiet(&mut gate);
+        gate.maybe_request_passthrough();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ui::InputRequest::Passthrough(_))
+        ));
+    }
+
+    #[test]
+    fn open_minibuffer_next_fires_once_and_survives_rearm() {
+        let (mut gate, rx) = gate_with_rx();
+        force_quiet(&mut gate);
+        gate.maybe_request_passthrough();
+        let _ = rx.try_recv();
+        {
+            let mut rearm = gate.rearm_on_drop();
+            rearm.open_minibuffer_next();
+        }
+        // 発行前に PassthroughEnded 由来の再 arm が挟まっても要求は消えない
+        {
+            let _rearm = gate.rearm_on_drop();
+        }
+        force_quiet(&mut gate);
+        gate.maybe_request_passthrough();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ui::InputRequest::OpenMinibuffer)
+        ));
+        // 1 回だけ: 次の発行は通常の Passthrough に戻る
         {
             let _rearm = gate.rearm_on_drop();
         }

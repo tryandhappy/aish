@@ -813,6 +813,10 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                     }
                     ui::passthrough_read(&input_tx, &input_bg, &input_aish_label);
                 }
+                ui::InputRequest::OpenMinibuffer => {
+                    // 確認プロンプトの Ctrl+/ 後: キー待ちなしで aishプロンプトを開く。
+                    ui::open_minibuffer(&input_tx, &input_bg, &input_aish_label);
+                }
                 ui::InputRequest::ReadConfirmKey { has_remaining } => {
                     // y/n/A 1 キー即確定。None は Ctrl+C / Ctrl+D / ESC = 全キャンセル。
                     // has_remaining で Enter の意味を切り替える (残あり=All / 最後=Yes)。
@@ -915,7 +919,7 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                 // この arm はどの経路で終わっても入力スレッドが idle に戻る。
                 // 再 arm は出口ごとの手書きではなく guard の Drop に任せる
                 // (continue / break / `?` の全経路で発火)。
-                let _rearm = gate.rearm_on_drop();
+                let mut rearm = gate.rearm_on_drop();
                 if prompt.is_empty() {
                     continue;
                 }
@@ -954,8 +958,13 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                     input_rx: &input_rx,
                 }
                 .run(&prompt)?;
-                if matches!(end, conversation::ConversationEnd::PtyDied) {
-                    break 'main_loop;
+                match end {
+                    conversation::ConversationEnd::PtyDied => break 'main_loop,
+                    // 確認プロンプトで Ctrl+/ : 対話は畳んでシェルプロンプトも復帰済み。
+                    // 次の入力リクエストを Passthrough でなく OpenMinibuffer にして
+                    // aishプロンプトを開かせる (発行は guard の Drop → gate の静音判定)。
+                    conversation::ConversationEnd::OpenPrompt => rearm.open_minibuffer_next(),
+                    conversation::ConversationEnd::Finished => {}
                 }
             }
             Ok(ui::InputEvent::ReadLineCancelled) => {
