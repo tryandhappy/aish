@@ -751,7 +751,8 @@ fn default_shell_prefix_label() -> String {
 }
 
 fn default_header_color() -> String {
-    "\x1b[38;5;208m".to_string()
+    // aish ブランド色 = 紫 141 (2026-12 にオレンジ 208 から変更。オレンジは危険度色に譲った)。
+    "\x1b[38;5;141m".to_string()
 }
 
 fn default_prompt_label() -> String {
@@ -759,7 +760,8 @@ fn default_prompt_label() -> String {
 }
 
 fn default_prompt_color() -> String {
-    "\x1b[38;5;208;48;2;50;35;20m".to_string()
+    // 紫 141 + 暗紫背景。
+    "\x1b[38;5;141;48;2;35;28;50m".to_string()
 }
 
 fn default_thinking_message() -> String {
@@ -767,20 +769,22 @@ fn default_thinking_message() -> String {
 }
 
 fn default_thinking_color() -> String {
-    "\x1b[38;5;208m".to_string()
+    "\x1b[38;5;141m".to_string()
 }
 
 fn default_ai_color() -> String {
-    "\x1b[38;5;216m".to_string()
+    // 淡紫 183 (ブランド色 141 の明るい同系色)。
+    "\x1b[38;5;183m".to_string()
 }
 
 fn default_confirm_color() -> String {
-    // 淡青 (153) + 暗灰背景 (239)。aish プロンプト (オレンジ) と分離するため寒色にする。
+    // 淡青 (153) + 暗灰背景 (239)。aish プロンプト (紫) と分離するため淡青にする。
     "\x1b[38;5;153;48;5;239m".to_string()
 }
 
 fn default_term_cursor_color() -> String {
-    "#ff8800".to_string()
+    // 256-color 141 と同じ紫 (ブランド色に揃える)。
+    "#af87ff".to_string()
 }
 
 impl Config {
@@ -864,6 +868,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_brand_colors_are_violet_not_orange() {
+        // aish ブランド色は紫 141 (2026-12)。橙 208 は危険度色 (Risk::Orange) 専用なので、
+        // ブランド系の既定値を暖色へ戻す回帰を弾く。
+        let d = DisplayConfig::default();
+        assert_eq!(d.prompt_color, "\x1b[38;5;141;48;2;35;28;50m");
+        assert_eq!(d.thinking_color, "\x1b[38;5;141m");
+        assert_eq!(d.header_color, "\x1b[38;5;141m");
+        assert_eq!(d.ai_color, "\x1b[38;5;183m");
+        assert_eq!(d.term_cursor_color, "#af87ff");
+        for c in [&d.prompt_color, &d.thinking_color, &d.header_color] {
+            assert!(!c.contains("38;5;208"));
+        }
+    }
 
     #[test]
     fn ai_fallback_picks_top_level_when_ai_section_missing() {

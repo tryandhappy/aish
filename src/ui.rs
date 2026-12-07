@@ -126,14 +126,15 @@ pub fn build_color_start(color: &str) -> String {
 
 /// AI 提案コマンドの危険度 (`Risk`) を確認画面の文字色 (256-color) にマップする。
 /// ユーザ指定の色分け: Green=緑 / Yellow=黄 / Orange=橙 / Red=赤。
-/// ネオン調の原色を避けトーンダウンした値を使う (緑 40→108 / 黄 226→178 / 橙 208→166 / 赤 196 維持)。
-/// 緑はさらに彩度を落としたセージ 108、橙はブランド色 208 (aish プロンプト) と区別するため深橙 166。
+/// ネオン調の原色を避けトーンダウンした値を使う (緑 40→108 / 黄 226→178 / 赤 196 維持)。
+/// 緑はさらに彩度を落としたセージ 108。橙は 208: aish ブランド色が紫 141 に移ったので
+/// (2026-12)、ブランド色との衝突回避で暗くしていた深橙 166 から警告として目立つ 208 に戻した。
 /// ハードコード既定 (config 化はしない)。
 pub fn risk_color(risk: Risk) -> &'static str {
     match risk {
         Risk::Green => "\x1b[38;5;108m",
         Risk::Yellow => "\x1b[38;5;178m",
-        Risk::Orange => "\x1b[38;5;166m",
+        Risk::Orange => "\x1b[38;5;208m",
         Risk::Red => "\x1b[38;5;196m",
     }
 }
@@ -473,7 +474,7 @@ fn build_confirm_prompt(
         None => confirm_color,
     };
     // "Exec?" を明黄 228 + 灰背景 239 で表示する (ユーザ選択 2026-09)。aish プロンプト
-    // (オレンジ + 暗茶背景) とは背景色で、確認ブラケット (淡青 + 灰背景) とは前景色で区別する。
+    // (紫 + 暗紫背景) とは前景・背景の両方で、確認ブラケット (淡青 + 灰背景) とは前景色で区別する。
     // 選択肢 [Y/n] / [Y/n/a] は bold + reverse で強調。
     let label_on = "\x1b[38;5;228;48;5;239m";
     let hl_on = "\x1b[1;7m";
@@ -1420,7 +1421,8 @@ fn show_minibuffer(
 pub fn show_command_editor(initial: &str, display: &DisplayConfig) -> Option<String> {
     let mut stdout = io::stdout();
     let input_bg = &display.input_color;
-    let label = "\x1b[38;5;208medit>\x1b[0m ";
+    // ブランド色 (紫 141)。危険度色の橙 208 と被らせない。
+    let label = "\x1b[38;5;141medit>\x1b[0m ";
     let label_width = visible_width(label);
     let (rows, cols) = terminal_size();
     let max_rows = (rows / 2).max(1);
@@ -1511,7 +1513,7 @@ mod tests {
     fn risk_color_maps_all_variants() {
         assert!(risk_color(Risk::Green).contains("38;5;108"));
         assert!(risk_color(Risk::Yellow).contains("38;5;178"));
-        assert!(risk_color(Risk::Orange).contains("38;5;166"));
+        assert!(risk_color(Risk::Orange).contains("38;5;208"));
         assert!(risk_color(Risk::Red).contains("38;5;196"));
     }
 
