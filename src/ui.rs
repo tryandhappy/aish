@@ -104,11 +104,11 @@ pub enum InputRequest {
     Passthrough(String),
     /// y/n/A 確認プロンプト用。1 キー (Enter 不要) で確定する。
     /// IME 経由の全角・ひらがな確定文字 (`ｙ` / `ｎ` / `あ` 等) も受理する。
-    /// `has_remaining` = 残コマンドがあるか (= このコマンドが最後ではない)。Enter の
-    /// 意味をここで切り替える: 残あり → All (残り全部を自動承認)、最後/単一 → Yes
-    /// (このコマンド 1 件だけ実行)。Space は文脈に依らず常に Yes (1 件だけ)。
+    /// `enter_all` = Enter を All (残り全部を自動承認) にするか。`enter_runs_all` の結果を
+    /// 渡す: 残コマンドがあり、かつこの提案でまだ 1 件もスキップしていないときだけ true。
+    /// false なら Enter = Yes (このコマンド 1 件だけ実行)。Space は文脈に依らず常に Yes。
     ReadConfirmKey {
-        has_remaining: bool,
+        enter_all: bool,
     },
     /// キー入力を待たずに aishプロンプト (minibuffer) を直接開く。確認プロンプトで
     /// Ctrl+/ が押された後 (残りコマンド中止 → シェルプロンプト復帰後) に `InputGate` が
@@ -433,6 +433,7 @@ pub fn print_single_confirm_prompt(
     index: usize,
     total: usize,
     risk: Option<Risk>,
+    enter_all: bool,
     display: &DisplayConfig,
 ) {
     // キー説明行は「起動後、最初に確認プロンプトを出す 1 回だけ」表示する
@@ -440,9 +441,30 @@ pub fn print_single_confirm_prompt(
     let show_help = CONFIRM_HELP_PENDING.swap(false, Ordering::SeqCst);
     print!(
         "{}",
-        build_confirm_prompt(cmd, index, total, risk, &display.confirm_color, show_help)
+        build_confirm_prompt(
+            cmd,
+            index,
+            total,
+            risk,
+            &display.confirm_color,
+            show_help,
+            enter_all
+        )
     );
     io::stdout().flush().ok();
+}
+
+/// 確認プロンプトで Enter を All (残り全部を自動承認) にするかの判定 (純関数、golden test 対象)。
+/// 残コマンドがあり (`index < total`、index は 1 始まり)、かつこの提案でまだ 1 件も
+/// スキップしていないときだけ true。
+///
+/// **一度でもスキップしたら以降は Enter = Yes (1 件だけ) に落とす** (2026-12 ユーザ指示):
+/// AI 提案の後続コマンドはスキップしたコマンドを前提にしていることがあり (`cd` してから
+/// `rm` 等)、スキップ直後の Enter で残りを一括実行させないための保険。AI の申告に頼らず
+/// 効く。`a` キーの明示的な All は引き続き使える。プロンプト表示 (`build_confirm_prompt`) と
+/// キー読み取り (`ReadConfirmKey`) の両方がこの 1 関数の結果を使う (表示と挙動のズレ防止)。
+pub fn enter_runs_all(index: usize, total: usize, skipped_before: bool) -> bool {
+    index < total && !skipped_before
 }
 
 /// 確認プロンプト文字列を組み立てる純関数 (golden test 対象)。
@@ -455,6 +477,7 @@ fn build_confirm_prompt(
     risk: Option<Risk>,
     confirm_color: &str,
     show_help: bool,
+    enter_all: bool,
 ) -> String {
     // 残コマンドがある (= 最後ではない) ときだけ [A]/[q] を出す。
     // A = 残り全部を自動承認 (apt / sudo の慣習)、q = 残りを中止。
@@ -465,7 +488,14 @@ fn build_confirm_prompt(
     // e = このコマンドを編集してから再確認 (§ 15.15)。最後のコマンドでも編集は
     // 有用なので隠さず [y/n/e] に出す。
     // e (編集) はキー列挙の末尾に置く (ユーザ要望 2026-09)。残コマンドありは A/q も出す。
-    let options = if index < total { "y/n/A/q/e" } else { "y/n/e" };
+    // スキップ後 (enter_all=false かつ残あり) は Enter=Yes になるので、A を小文字にして
+    // 「デフォルトではない (押せば効く)」ことを示す (`enter_runs_all` 参照)。
+    let has_remaining = index < total;
+    let options = match (has_remaining, enter_all) {
+        (true, true) => "y/n/A/q/e",
+        (true, false) => "y/n/a/q/e",
+        (false, _) => "y/n/e",
+    };
     // コマンド本文だけを危険度色にする。`Exec?` ラベルと `[options]` ブラケットは従来の
     // confirm_color を保つ (ブラケットは bold+reverse なので危険度色を当てると reverse と
     // 相まって派手になり視認性が落ちる — ユーザ指摘 2026-09。SPEC §15.7「ラベル/ブラケットは不変」)。
@@ -491,10 +521,10 @@ fn build_confirm_prompt(
     // 直後でカーソルがキー入力を待ち echo するため、説明はプロンプトより上に置く (下に置くと
     // カーソル移動が必要 = ConPTY 対策でカーソル操作を増やさない原則に反する)。
     if show_help {
-        let help = if index < total {
-            "  Enter=run all  Space=run  n=skip  q=abort  e=edit"
-        } else {
-            "  Enter=run  n=skip  e=edit"
+        let help = match (has_remaining, enter_all) {
+            (true, true) => "  Enter=run all  Space=run  n=skip  q=abort  e=edit",
+            (true, false) => "  Enter=run  a=run all  n=skip  q=abort  e=edit",
+            (false, _) => "  Enter=run  n=skip  e=edit",
         };
         out.push_str(&format!("\n\x1b[38;5;245m{help}\x1b[0m"));
     }
@@ -553,10 +583,10 @@ fn char_width(c: char) -> usize {
 /// 未知キー / 制御文字は無視して次のキーを待つ (打ち間違いで意図せず No に
 /// なるのを避けるため)。raw mode は ECHO off なので、マッチした文字のみ
 /// stdout に echo する。
-/// `has_remaining` = 残コマンドがあるか。Enter のデフォルトは残あり → All (残り全部を
+/// `enter_all` = `enter_runs_all` の結果。Enter のデフォルトは true → All (残り全部を
 /// 自動承認)、最後/単一 → Yes (このコマンド 1 件だけ実行)。Space は常に Yes (1 件だけ)。
-pub fn read_confirm_key(has_remaining: bool) -> Option<ConfirmChoice> {
-    read_confirm_key_impl(has_remaining)
+pub fn read_confirm_key(enter_all: bool) -> Option<ConfirmChoice> {
+    read_confirm_key_impl(enter_all)
 }
 
 /// 押されたキーをそのまま `\n` 付きでターミナルに描画する。
@@ -590,7 +620,7 @@ fn match_confirm_char(c: char) -> Option<ConfirmChoice> {
     }
 }
 
-fn read_confirm_key_impl(has_remaining: bool) -> Option<ConfirmChoice> {
+fn read_confirm_key_impl(enter_all: bool) -> Option<ConfirmChoice> {
     // 入力の framing は crate::input に集約済み。ここは Tok を解釈するだけの薄い層。
     // Enter が制御文字フィルタに飲まれる順序トラップは next_event 側で型として解消済み。
     let mut src = StdinSource::new();
@@ -649,7 +679,7 @@ fn read_confirm_key_impl(has_remaining: bool) -> Option<ConfirmChoice> {
             // 最後/単一 → Yes (このコマンド 1 件だけ実行)。入力 char が無いので
             // prompt のデフォルト表記に合わせて echo する (残あり=大文字 'A' / 最後=小文字 'y')。
             Tok::Enter => {
-                if has_remaining {
+                if enter_all {
                     echo_confirm('A');
                     return Some(ConfirmChoice::All);
                 }
@@ -1521,7 +1551,7 @@ mod tests {
     fn confirm_prompt_colors_command_by_risk() {
         // 単一行: コマンドは危険度色 (Red=196)、ラベル/ブラケットは confirm_color を維持。
         let v = VettedCommand::vet("rm -rf /var/log/app").unwrap();
-        let s = build_confirm_prompt(&v, 1, 1, Some(Risk::Red), "CONF", false);
+        let s = build_confirm_prompt(&v, 1, 1, Some(Risk::Red), "CONF", false, false);
         assert!(s.contains("rm -rf /var/log/app")); // コマンドバイトはそのまま
         assert!(s.contains("38;5;196")); // コマンドは Red 色
         assert!(s.contains("CONF")); // Exec? ラベルと [options] ブラケットは confirm_color を維持
@@ -1529,9 +1559,34 @@ mod tests {
     }
 
     #[test]
+    fn enter_runs_all_only_with_remaining_and_no_skip() {
+        // 残あり かつ 未スキップ のときだけ Enter=All。
+        assert!(enter_runs_all(1, 3, false));
+        assert!(enter_runs_all(2, 3, false));
+        // 最後 / 単一は Enter=Yes。
+        assert!(!enter_runs_all(3, 3, false));
+        assert!(!enter_runs_all(1, 1, false));
+        // 一度でもスキップしたら、残コマンドがあっても Enter=Yes (一括承認の保険)。
+        assert!(!enter_runs_all(2, 3, true));
+        assert!(!enter_runs_all(3, 3, true));
+    }
+
+    #[test]
+    fn confirm_prompt_after_skip_demotes_all_to_lowercase() {
+        // スキップ後 (enter_all=false かつ残あり): A は小文字 (デフォルトではない) にし、
+        // 説明行も Enter=run / a=run all に切り替える。q は残コマンドがあるので残す。
+        let v = VettedCommand::vet("ls -la").unwrap();
+        let s = build_confirm_prompt(&v, 2, 3, Some(Risk::Green), "CONF", true, false);
+        assert!(s.contains("[y/n/a/q/e]"));
+        assert!(!s.contains("[y/n/A/q/e]"));
+        assert!(s.contains("Enter=run  a=run all  n=skip  q=abort  e=edit"));
+        assert!(!s.contains("Enter=run all"));
+    }
+
+    #[test]
     fn confirm_prompt_green_and_options_bracket() {
         let v = VettedCommand::vet("ls -la").unwrap();
-        let s = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", false);
+        let s = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", false, true);
         assert!(s.contains("ls -la"));
         assert!(s.contains("38;5;108")); // Green
         assert!(s.contains("[y/n/A/q/e]")); // 残コマンドあり: デフォルト All (A 大文字)、e は末尾
@@ -1541,7 +1596,7 @@ mod tests {
     fn confirm_prompt_none_risk_falls_back_to_confirm_color() {
         // risk なし → 従来の confirm_color を使う (後方安全)。
         let v = VettedCommand::vet("uptime").unwrap();
-        let s = build_confirm_prompt(&v, 1, 1, None, "CONFCOLOR", false);
+        let s = build_confirm_prompt(&v, 1, 1, None, "CONFCOLOR", false, false);
         assert!(s.contains("CONFCOLOR"));
         assert!(s.contains("uptime"));
     }
@@ -1550,7 +1605,7 @@ mod tests {
     fn confirm_prompt_command_bytes_verbatim_multiline() {
         // 複数行コマンドの全行が結果に含まれる (隠れ行なし = 信頼境界)。
         let v = VettedCommand::vet("cat <<'EOF'\nhello\nEOF").unwrap();
-        let s = build_confirm_prompt(&v, 1, 1, Some(Risk::Yellow), "CONF", false);
+        let s = build_confirm_prompt(&v, 1, 1, Some(Risk::Yellow), "CONF", false, false);
         assert!(s.contains("cat <<'EOF'"));
         assert!(s.contains("hello"));
         assert!(s.contains("EOF"));
@@ -1561,7 +1616,7 @@ mod tests {
     fn confirm_prompt_help_line_shown_only_when_requested() {
         let v = VettedCommand::vet("ls -la").unwrap();
         // 残コマンドあり + show_help=true: ヘルプ行が Exec? より前に出て Enter=run all / q を含む。
-        let with_help = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", true);
+        let with_help = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", true, true);
         let help_pos = with_help.find("Enter=run").expect("help line present");
         let exec_pos = with_help.find("Exec?").expect("Exec? present");
         assert!(help_pos < exec_pos); // ヘルプはプロンプトの上
@@ -1570,10 +1625,10 @@ mod tests {
         assert!(with_help.contains("q=abort"));
         assert!(with_help.contains("e=edit"));
         // show_help=false ならヘルプ行は出ない。
-        let without_help = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", false);
+        let without_help = build_confirm_prompt(&v, 1, 3, Some(Risk::Green), "CONF", false, true);
         assert!(!without_help.contains("Enter=run"));
         // 最後/単一コマンドのヘルプは run all / q を含まない (e は含む)。Enter=run (1 件)。
-        let last = build_confirm_prompt(&v, 1, 1, Some(Risk::Green), "CONF", true);
+        let last = build_confirm_prompt(&v, 1, 1, Some(Risk::Green), "CONF", true, false);
         assert!(last.contains("Enter=run"));
         assert!(last.contains("e=edit"));
         assert!(!last.contains("run all"));

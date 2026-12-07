@@ -276,7 +276,7 @@ Type these at the start of the `Ctrl+/` prompt:
 **Command confirmation** (`Exec? <cmd> [y/n/e/A/q]`):
 
 - `y` / `Enter` / `Space` — run this command
-- `n` / `ESC` — skip this command
+- `n` / `ESC` — skip this command (after a skip, `Enter` runs only the current command instead of approving the rest)
 - `e` — **edit** the command, then confirm again before it runs
 - `A` — run this and auto-approve the rest
 - `q` — cancel the rest

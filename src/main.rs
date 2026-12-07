@@ -817,10 +817,11 @@ fn run(args: AishArgs) -> Result<ExitInfo, Box<dyn std::error::Error>> {
                     // 確認プロンプトの Ctrl+/ 後: キー待ちなしで aishプロンプトを開く。
                     ui::open_minibuffer(&input_tx, &input_bg, &input_aish_label);
                 }
-                ui::InputRequest::ReadConfirmKey { has_remaining } => {
+                ui::InputRequest::ReadConfirmKey { enter_all } => {
                     // y/n/A 1 キー即確定。None は Ctrl+C / Ctrl+D / ESC = 全キャンセル。
-                    // has_remaining で Enter の意味を切り替える (残あり=All / 最後=Yes)。
-                    let event = match ui::read_confirm_key(has_remaining) {
+                    // enter_all で Enter の意味を切り替える (true=All / false=Yes。
+                    // 残コマンド無し、またはスキップ後は false — ui::enter_runs_all)。
+                    let event = match ui::read_confirm_key(enter_all) {
                         Some(choice) => ui::InputEvent::Confirm(choice),
                         None => ui::InputEvent::ReadLineCancelled,
                     };

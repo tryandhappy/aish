@@ -295,6 +295,9 @@ impl AiConversation<'_> {
         let total = commands.len();
         let mut executed: Vec<String> = Vec::new();
         let mut approval = Approval::AskEach;
+        // この提案 (1 回の AI 応答の commands) で 1 件でもスキップしたか。スキップ後は
+        // 確認プロンプトの Enter を All でなく Yes (1 件だけ) に落とす (`ui::enter_runs_all`)。
+        let mut skipped = false;
         for (i, cmd) in commands.iter().enumerate() {
             // 編集 (e) でコマンド文字列が置換されうるので所有バッファに載せる。
             // 未編集なら borrow のまま (コピーしない)。危険度 (cmd.risk) は index 固定の元コマンド
@@ -322,18 +325,20 @@ impl AiConversation<'_> {
                     // 存在しない (仕様)。
                     break ConfirmDecision::Run;
                 }
+                // Enter の意味 (All / Yes) は表示とキー読み取りで同じ値を使う
+                // (残あり かつ 未スキップ → All = 残り全部を自動承認 / それ以外 → Yes = 1 件だけ)。
+                let enter_all = ui::enter_runs_all(i + 1, total, skipped);
                 ui::print_single_confirm_prompt(
                     &vetted,
                     i + 1,
                     total,
                     Some(cmd.risk),
+                    enter_all,
                     self.display,
                 );
-                // 残コマンドの有無を渡し、read_confirm_key 側で Enter の意味を切り替える
-                // (残あり → All = 残り全部を自動承認 / 最後・単一 → Yes = 1 件だけ)。
-                let _ = self.prompt_tx.send(ui::InputRequest::ReadConfirmKey {
-                    has_remaining: i + 1 < total,
-                });
+                let _ = self
+                    .prompt_tx
+                    .send(ui::InputRequest::ReadConfirmKey { enter_all });
                 match wait_confirm_decision(self.input_rx) {
                     ConfirmDecision::Edit => {
                         // main スレッド同期のエディタを開く (入力スレッドは Confirm
@@ -354,7 +359,12 @@ impl AiConversation<'_> {
                 }
             };
             match decision {
-                ConfirmDecision::Skip => continue,
+                ConfirmDecision::Skip => {
+                    // n / ESC / 空編集 / 制御文字拒否のいずれも「スキップ」。以降の Enter は
+                    // 一括承認にしない (後続がこのコマンドを前提にしている場合の保険)。
+                    skipped = true;
+                    continue;
+                }
                 ConfirmDecision::QuitRest => {
                     return Ok(ExecReport::Done {
                         executed,
@@ -387,6 +397,7 @@ impl AiConversation<'_> {
                 Ok(v) => v,
                 Err(raw) => {
                     ui::print_rejected_command(raw, self.display);
+                    skipped = true;
                     continue;
                 }
             };
