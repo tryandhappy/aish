@@ -239,6 +239,7 @@ impl AiBackend for ClaudeBackend {
                         message: result_value.to_string(),
                         commands: vec![],
                         command_result_followup: true,
+                        question: None,
                     }
                 })
             }
@@ -253,6 +254,7 @@ impl AiBackend for ClaudeBackend {
                     message: s.to_string(),
                     commands: vec![],
                     command_result_followup: true,
+                    question: None,
                 })
             }
             _ => {

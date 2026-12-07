@@ -87,6 +87,14 @@ drain / 入力スレッド（§ 15.6）:
 - **`InputGate` の発行条件は「50ms 静音 または arm から 500ms 経過（`PASSTHROUGH_MAX_WAIT`）」**。上限を外すと連続出力中に入力スレッドが再開されず Ctrl+C / Ctrl+/ が効かなくなる。**`armed_at` を `note_pty_output` で更新しない**（上限が効かなくなる）。50ms 静音待ちも外さない（直前の `PassthroughEnded` を先に消費させる緩衝 — § 15.17）。
 - **AI CLI への stdin 書き込みは専用スレッド**（`run_cli_capture_stdout_env`）。読み取りスレッド起動前の同期 `write_all` に戻さない（大きな prompt + 子の先行出力でパイプが相互に詰まり Ctrl+C も効かなくなる）。書き込みスレッドは join しない（§ 15.17）。
 
+AI からの選択式の質問（§ 15.18）:
+- **AI 応答の `question`（任意、`ai::Question{text,options,multiple}`）= ユーザに選択肢から選ばせる**。`multiple=false` はラジオ（↑↓ + Enter）、`true` はチェックボックス（Space で切り替え + Enter）。**選択は実行ではない**: 回答は次ターンの user prompt（`build_question_answer_text`）として AI に送るだけで、選択からコマンドを組み立てて PTY へ送ることは絶対にしない（コマンドは必ず次の応答の `commands` → confirm prompt を通す = 信頼の根幹）。**質問ピッカーを承認画面にしない**（`y` 等の文字キーで確定させない、単一選択の Space は無視）。
+- **`question` がある応答の `commands` は無視する**（表示・記録・実行のどこにも出さない。答えで提案が変わるはず = 実行しない側。ユーザ指示 2026-12）。`run()` の `commands` ローカル（question ありなら空スライス）を使い、`response.commands` を直接参照しない。
+- **`question` の欠落・不正は `None`（= 従来動作）に倒し、応答全体の parse を失敗させない**（`Question::from_value` + `deserialize_question_lenient`。JSON Schema を強制できない backend 対策）。
+- **`question` の使い方は `AI_RESPONSE_SCHEMA` の description と `system_prompt_rules` に同一文言**（片方だけ直さない。drift ガード `schema_and_prompt_share_question_rules`）。schema の `required` には入れない（任意項目）。
+- 選択肢の末尾に **「その他（自由入力）」= `QUESTION_OTHER_LABEL`（英語固定 `Other (type your answer)`）を UI が自動追加**（AI には options に含めさせない）。選ぶと行エディタ `show_line_editor`（`show_command_editor` と共用。同じ制約 = anchor 記録なし / `MINIBUFFER_ACTIVE` なし / 履歴 push なし）で自由文を受け、取消・空入力は選択状態を保ってピッカーへ戻る。**複数選択で何も選ばず Enter = 「該当なし」として AI に送る**（キャンセルではない）。Esc / Ctrl+C / Ctrl+D = 取消 = AI に問わず対話終了（通常の終了 refresh）。
+- 質問ピッカー `show_choice_picker` は `show_picker` と同じ方式（main スレッド fd0 直読み・`\n`×N で領域確保 → 相対描画・DECSTBM 不使用・stdout 専用）。**各行は必ず `truncate_to_width` で端末幅未満に切り詰める**（1 項目 = 1 行前提の相対描画が、AI 由来の長い選択肢の折り返しで崩れるため）。選択肢・質問文は `visualize_control_line` で可視化。**bracketed paste 本文は選択キーに使わない**（貼り付けの改行で意図しない回答を送らない）。ナビは純関数 `choice_step`（golden test）。
+
 その他 UI（§ 15.8）:
 - AI 応答ラベルは `[backend/model/effort]> `（`print_ai_message` → 純関数 `format_backend_label`）。model/effort は明示選択済みの欄だけ `/` 連結し None 欄は省略（スピナー `Spinner::start` と同じ省略方針。CLI 内部デフォルトは取得不能なので表示しない）。ring_buffer 注釈の `[ai/<kind>]>`（`record_ai_exchange`）とは別物で書式を変えない。
 - 起動バナーは Unix / SSH では PTY spawn より前、Windows ローカルシェルでは spawn 後の初期バースト処理（`main::windows_local_startup`）内で描画する（ConPTY は spawn 直後に全画面クリア `\x1b[2J\x1b[H` を必ず emit するため spawn 前のバナーは消える — § 15.14。バーストを非表示で吸収 → クリーンならバナーを現在の cursor 位置へインライン描画（実画面の退避・全画面スクロールはしない = スクロール位置を動かさない）+ 実 cursor 行−1 個の空 Enter 注入で ConPTY 座標を整合、混入ありなら従来動作へフォールバック）。空 Enter 注入はローカルシェル限定、リモートには送らない。

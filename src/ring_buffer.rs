@@ -1,4 +1,4 @@
-use crate::ai::{BackendKind, ProposedCommand};
+use crate::ai::{BackendKind, ProposedCommand, Question};
 use std::collections::HashMap;
 
 const DEFAULT_CAPACITY: usize = 1024 * 1024; // 1MB
@@ -75,10 +75,20 @@ impl RingBuffer {
         sent_prompt: &str,
         message: &str,
         commands: &[ProposedCommand],
+        question: Option<&Question>,
     ) {
         let kind_label = kind.as_str();
         self.append_text(&format!("\n[aish→{kind_label}]> {sent_prompt}\n"));
         self.append_text(&format!("[ai/{kind_label}]> {message}\n"));
+        if let Some(q) = question {
+            // 選択式の質問。ユーザの回答は次ターンの `[aish→…]>` 行として記録される。
+            let mode = if q.multiple { "multiple" } else { "single" };
+            self.append_text(&format!(
+                "[ai/{kind_label} asks ({mode})] {} [options: {}]\n",
+                q.text,
+                q.options.join(" | ")
+            ));
+        }
         if !commands.is_empty() {
             // AI コンテキストへ戻すのはコマンド文字列のみ (risk/説明は表示専用)。
             // フォーマットは従来どおりバイト一致 (`; ` 連結)。
@@ -280,6 +290,7 @@ mod tests {
             "disk full?",
             "df を見ます",
             &[pc("df -h")],
+            None,
         );
         // current は自分の発話を catch-up で再受信しない。
         assert_eq!(buf.get_unsent_for(BackendKind::Claude), "");
@@ -295,7 +306,7 @@ mod tests {
         // 注釈フォーマットの golden 固定。変更すると他 backend の catch-up 文脈や
         // SPEC.md の注釈仕様とズレるので、意図的な変更時のみテストごと更新する。
         let mut buf = RingBuffer::new();
-        buf.record_ai_exchange(BackendKind::Claude, "p", "m", &[pc("a"), pc("b")]);
+        buf.record_ai_exchange(BackendKind::Claude, "p", "m", &[pc("a"), pc("b")], None);
         assert_eq!(
             buf.get_unsent_for(BackendKind::Codex),
             "\n[aish→claude]> p\n[ai/claude]> m\n[ai/claude suggests] a ; b\n"
@@ -303,9 +314,24 @@ mod tests {
     }
 
     #[test]
+    fn record_ai_exchange_records_question() {
+        let mut buf = RingBuffer::new();
+        let q = crate::ai::Question {
+            text: "どれを再起動しますか".to_string(),
+            options: vec!["nginx".to_string(), "redis".to_string()],
+            multiple: true,
+        };
+        buf.record_ai_exchange(BackendKind::Claude, "p", "m", &[], Some(&q));
+        assert_eq!(
+            buf.get_unsent_for(BackendKind::Codex),
+            "\n[aish→claude]> p\n[ai/claude]> m\n[ai/claude asks (multiple)] どれを再起動しますか [options: nginx | redis]\n"
+        );
+    }
+
+    #[test]
     fn record_ai_exchange_omits_suggests_when_no_commands() {
         let mut buf = RingBuffer::new();
-        buf.record_ai_exchange(BackendKind::Claude, "p", "m", &[]);
+        buf.record_ai_exchange(BackendKind::Claude, "p", "m", &[], None);
         let other = buf.get_unsent_for(BackendKind::Codex);
         assert!(!other.contains("suggests"));
         assert_eq!(other, "\n[aish→claude]> p\n[ai/claude]> m\n");

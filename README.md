@@ -285,6 +285,15 @@ Type these at the start of the `Ctrl+/` prompt:
 
 When several commands are queued, `Enter` defaults to **All**; on the last/only command it defaults to **Yes**.
 
+**Questions from the AI** — when the AI needs you to choose before it proposes commands, it shows a list:
+
+- Single choice: `↑`/`↓` to move, `Enter` to select
+- Multiple choice: `Space` to toggle, `Enter` to confirm (confirming with nothing checked answers "none of these")
+- `Other (type your answer)` at the end lets you type a free-form answer
+- `ESC` / `Ctrl+C` — cancel and return to the shell
+
+Choosing an option never runs anything: your answer is sent back to the AI, and any command still goes through the `Exec?` confirmation.
+
 ## Make aish Your Default Interactive Shell
 
 Extremely convenient.

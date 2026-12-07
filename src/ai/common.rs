@@ -172,6 +172,16 @@ pub(crate) const AI_RESPONSE_SCHEMA: &str = r#"{
     "command_result_followup": {
       "type": "boolean",
       "description": "提案コマンドの実行後、その出力を見て分析・調査・操作を続行する必要があるなら true。ユーザにコマンドを教える・提示するだけで出力の確認が不要なら false。"
+    },
+    "question": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "description": "ユーザへの質問文" },
+        "options": { "type": "array", "items": { "type": "string" }, "description": "選択肢。2〜6個、各1行の短い文にする。" },
+        "multiple": { "type": "boolean", "description": "複数選択させるなら true、1つだけ選ばせるなら false。" }
+      },
+      "required": ["text", "options", "multiple"],
+      "description": "ユーザに選択肢から選んでもらう必要があるときだけ付ける(不要なら省略する)。答えによって提案コマンドが変わる場合に限って使い、自分で妥当に判断できることは聞かない。question を付けた応答の commands は無視されるので空配列にする。「その他(自由入力)」の選択肢は自動で追加されるので options に含めない。ユーザの選択は次のターンの入力として届く。"
     }
   },
   "required": ["message", "commands", "command_result_followup"]
@@ -219,7 +229,14 @@ fn system_prompt_rules(base: &str, language: &str) -> String {
          - ただし &&・|| による条件付き実行や、for/while/until/case/if 等の制御構文に含まれる ; は1つのコマンドとして維持してください。\n\
          - 1つのコマンドが複数行になる場合 (heredoc やスクリプト等) は、無理に1行へ詰めず改行をそのまま保持して1要素にしてください。\n\
          - command_result_followup: 提案コマンドの実行後、その出力を見て分析・調査・操作を続行する必要があるなら true。\
-         ユーザにコマンドを教える・提示するだけで出力の確認が不要なら false。省略時は true として扱われます。"
+         ユーザにコマンドを教える・提示するだけで出力の確認が不要なら false。省略時は true として扱われます。\n\
+         - question: ユーザに選択肢から選んでもらう必要があるときだけ付ける(不要なら省略する)。\
+         形式は {{\"text\": \"質問文\", \"options\": [\"選択肢1\", \"選択肢2\"], \"multiple\": false}} で、\
+         options は2〜6個、各1行の短い文にする。multiple は複数選択させるなら true、1つだけ選ばせるなら false。\
+         答えによって提案コマンドが変わる場合に限って使い、自分で妥当に判断できることは聞かない。\
+         question を付けた応答の commands は無視されるので空配列にする。\
+         「その他(自由入力)」の選択肢は自動で追加されるので options に含めない。\
+         ユーザの選択は次のターンの入力として届く。"
     )
 }
 
@@ -458,6 +475,7 @@ pub(crate) fn parse_ai_response_lossy(raw: &str) -> AiResponse {
         message: raw.trim().to_string(),
         commands: Vec::new(),
         command_result_followup: true,
+        question: None,
     }
 }
 
@@ -732,6 +750,57 @@ mod tests {
         // commands の各要素が command/explanation/risk を持つ object であることを schema が要求。
         let v: serde_json::Value = serde_json::from_str(AI_RESPONSE_SCHEMA).unwrap();
         assert_eq!(v["properties"]["commands"]["items"]["type"], "object");
+    }
+
+    #[test]
+    fn schema_and_prompt_share_question_rules() {
+        // question の使い方 (schema description と system prompt) の drift ガード。
+        // 片方だけ直すと backend によって質問の出し方が変わる (§15.10 と同じ不変条件)。
+        let prompt = build_system_prompt("base.", "");
+        for needle in [
+            "question",
+            "multiple",
+            "options",
+            "ユーザに選択肢から選んでもらう必要があるときだけ付ける(不要なら省略する)",
+            "答えによって提案コマンドが変わる場合に限って使い、自分で妥当に判断できることは聞かない。",
+            "question を付けた応答の commands は無視されるので空配列にする。",
+            "「その他(自由入力)」の選択肢は自動で追加されるので options に含めない。",
+            "ユーザの選択は次のターンの入力として届く。",
+            "2〜6個、各1行の短い文にする。",
+        ] {
+            assert!(
+                AI_RESPONSE_SCHEMA.contains(needle),
+                "schema missing: {needle}"
+            );
+            assert!(prompt.contains(needle), "system prompt missing: {needle}");
+        }
+        // question は任意 (required に入れない): 質問が無い通常応答で省略できること。
+        let v: serde_json::Value = serde_json::from_str(AI_RESPONSE_SCHEMA).unwrap();
+        assert_eq!(v["properties"]["question"]["type"], "object");
+        let required = v["required"].as_array().unwrap();
+        assert!(!required.iter().any(|r| r == "question"));
+    }
+
+    #[test]
+    fn lossy_parse_reads_question_and_tolerates_broken_one() {
+        // 正しい question は読める。
+        let r = parse_ai_response_lossy(
+            r#"{"message":"m","commands":[],"question":{"text":"どれ?","options":["a","b"],"multiple":true}}"#,
+        );
+        let q = r.question.expect("question parsed");
+        assert_eq!(q.text, "どれ?");
+        assert_eq!(q.options, vec!["a".to_string(), "b".to_string()]);
+        assert!(q.multiple);
+        // 崩れた question は None に倒し、message / commands はそのまま使える。
+        let r = parse_ai_response_lossy(
+            r#"{"message":"m","commands":["ls"],"question":"これは object ではない"}"#,
+        );
+        assert!(r.question.is_none());
+        assert_eq!(r.message, "m");
+        assert_eq!(r.commands.len(), 1);
+        // question 欠落 = None (従来形式)。
+        let r = parse_ai_response_lossy(r#"{"message":"m","commands":[]}"#);
+        assert!(r.question.is_none());
     }
 
     #[test]

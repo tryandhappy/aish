@@ -20,7 +20,7 @@ CLI SSH + AI (Claude Code) ツール。クライアント側の Claude Code か�
 | ファイル | 役割 |
 |---|---|
 | `main.rs` | メインループ（PTY 読み取り / ユーザ入力 / イベントの 3 スレッド）。slash command 処理 |
-| `conversation.rs` | AI 対話 1 セッションの制御フロー (`AiConversation::run`)。打ちかけ消去 → send → Y/n/a 確認 → 実行 → 完了 passive 検出 → follow-up → 終了 refresh |
+| `conversation.rs` | AI 対話 1 セッションの制御フロー (`AiConversation::run`)。打ちかけ消去 → send → (選択式の質問 → 回答送信) → Y/n/a 確認 → 実行 → 完了 passive 検出 → follow-up → 終了 refresh |
 | `ui.rs` | ターミナル制御。raw モード（セッション全体で維持）、ライン編集、パススルー、ANSI 色、ミニバッファ |
 | `input.rs` | 低レベル端末入力の framing（唯一の場所）。`ByteSource` → `next_event` → `Tok` |
 | `input_gate.rs` | パススルー入力スレッド再開の 3 状態管理 (`InputGate` + `rearm_on_drop` RAII guard) |
@@ -199,9 +199,15 @@ trait `AiBackend` で対応:
       "properties": {"command":{"type":"string"},
         "risk":{"type":"string","enum":["Green","Yellow","Orange","Red"]}},
       "required":["command","risk"]}},
-    "command_result_followup": {"type":"boolean"} },
+    "command_result_followup": {"type":"boolean"},
+    "question": {"type":"object",
+      "properties": {"text":{"type":"string"},
+        "options":{"type":"array","items":{"type":"string"}},
+        "multiple":{"type":"boolean"}},
+      "required":["text","options","multiple"]} },
   "required": ["message", "commands", "command_result_followup"] }
 ```
+- **`question`（任意）= ユーザへの選択式の質問**（2026-12〜、§ 15.18）。`multiple=false` は 1 つ選択、`true` は複数選択。付いている応答の `commands` は無視する。
 - **各コマンドは `command`(本体) + `risk`(危険度) のオブジェクト**（2026-09〜）。**コマンドごとの説明文 (`explanation`) は付けない**（当初 explanation も持たせたが確認画面が煩雑になるためユーザ指示で撤去。schema/prompt/型/表示すべてから削除）。risk 4 分類は **Green**=サーバ影響なし ReadOnly（軽負荷ログ表示・ファイル検索）/ **Yellow**=再起動等の一時的サービス停止の可能性・大量ログ/ファイル検索等の高負荷 / **Orange**=サーバ設定変更（設定ファイル書き換え・config 変更）/ **Red**=不可逆（ファイル削除・DB レコード削除・設定削除）。判定基準は `AI_RESPONSE_SCHEMA` の risk description と `build_system_prompt` の応答ルールに**同一文言**（片方だけ直さない = §15.10。`schema_and_prompt_share_risk_taxonomy` で drift 検知）。
 - **後方互換**: `ProposedCommand` の custom `Deserialize` が**裸文字列も受理**（旧 `"commands":["ls"]`）→ `{command:"ls", risk:Yellow}`。object の**未知キー (旧 `explanation` 等) は無視**。**risk 欠落 / 不明値 / null / 裸文字列は `Risk::Yellow` 既定（安全側）**。claude/grok 以外の全 backend は `parse_ai_response_lossy` 経由なのでこの寛容 deserialize が唯一の互換点。
 
@@ -209,7 +215,7 @@ trait `AiBackend` で対応:
 - ` ```terminal\n{リングバッファのマーク以降（ANSI 除去済み）}\n``` ` + ユーザ入力。リングバッファが空なら `terminal` フェンスなし。
 
 ### 6.5 コマンド実行ループ
-1. `message` を `ai_color` で表示。`commands` 空なら対話終了。
+1. `message` を `ai_color` で表示。`question` があれば選択肢ピッカーで尋ね、回答を AI に送って 1 へ戻る（`commands` は無視。取消なら対話終了。§ 15.18）。`commands` 空なら対話終了。
 2. `commands` を番号付き全件表示。複数返っても 1 件ずつ確認。
 3. **各コマンドを 1 つずつ** `Exec? {cmd} [y/n/A/q/e]` で確認（キーの意味は §15.2）し、承認分を**そのまま** `<cmd>\n` で PTY に送信（変形・ラップしない＝透明性が信頼の根幹）。
 4. **完了待ちループ**（約 20ms 周期）: PTY ドレイン（表示 + ring 追記 + `PromptSniffer.feed()`）/ stdin→PTY 転送（ノンブロッキング。パスワード入力・Ctrl+C 中断可）/ SIGWINCH / 完了判定（`matches_prompt()` 真 + 200ms 静音）。
@@ -717,3 +723,25 @@ aish 自身を `agy`(Gemini 4 Neon) と `codex` の 2 エージェントに全�
 - **`parse_dsr_response` は最後の `[` を起点にする**（`term/mod.rs`）: 応答より先に届いた矢印キー / フォーカス通知の `[` に引っかかってパース失敗 → カーソル復元が最下行へ飛ぶのを防ぐ。
 
 **修正しない判断をしたもの**（§14 既知の制約に記載）: 継続行 `> ` での未完コマンド結合、passive 完了検出の REPL 偽完了、確認待ち中の無制限 channel 蓄積。**実機確認待ち**: kill/enter バイトのクライアント OS 固定（Windows → Unix シェル接続時。再現すれば SSH 起動時だけ Unix 用バイトを使う変更を検討）。**未着手**: ピッカーの折り返し、`vk=0` の Enter、終了時のタイトル・色リセットの無条件実行、codex セッション UUID の取り違え、`PromptSniffer` の ANSI チャンク分断と終端学習、実行待ち中の `Win32Modifier` 転送。
+
+### 15.18 AI からの選択式の質問（`question`）
+
+AI が方針を決めるためにユーザへ確認したいとき、従来は `message` に文章で書くしかなく、ユーザは `Ctrl+/` で aishプロンプトを開いて答えを打ち直す必要があった。応答 JSON に任意項目 `question` を足し、**ラジオボタン相当（1 つ選択）とチェックボックス相当（複数選択）** をピッカーで選べるようにした（2026-12 ユーザ要望）。
+
+- **型**: `ai::Question { text, options: Vec<String>, multiple: bool }`、`AiResponse.question: Option<Question>`。1 応答に質問は 1 つ（複数聞きたければ AI が次ターンでまた聞く。画面も単純に保てる）。
+- **信頼の根幹: 選択は実行ではない**。`ui::ask_question` の戻り値（`QuestionOutcome::Answered { selected, other }`）は「何を選んだか」だけで、`conversation` はそれを `build_question_answer_text`（純関数）で `質問「…」への回答: …` という文章にして次ターンの user prompt として送るだけ。選択肢に「削除する」とあっても選んだ時点では何も実行されず、コマンドは必ず次の応答の `commands` → `VettedCommand` → confirm prompt を通る。**質問ピッカーを承認画面にしない**ため、確定は Enter のみ（`y` 等の文字キーは無視、単一選択では Space も無視）。
+- **`question` がある応答の `commands` は無視**（ユーザ決定）: 答えによって提案が変わるはずなので、表示・`record_ai_exchange` への記録・実行のいずれにも出さない（実行しない側に倒す）。AI への指示でも「question を付けた応答の commands は空配列にする」と明記。
+- **寛容パース**: `Question::from_value` が object でない / `text` 空 / 有効な選択肢 0 個 を `None` にし、`deserialize_question_lenient` はどんな JSON 値でもエラーを返さない。JSON Schema を強制できない backend（claude / grok 以外）が崩れた `question` を返しても、`message` / `commands` は従来どおり使える（`None` = 質問なし = 従来動作）。選択肢は文字列だけ採用し前後空白を除いた空要素を捨てる。`multiple` の欠落・非 bool は false。
+- **AI への指示**: `AI_RESPONSE_SCHEMA` の `question` description と `system_prompt_rules` の応答ルールに同一文言で記述（drift ガードテスト `schema_and_prompt_share_question_rules`）。乱発防止として「答えによって提案コマンドが変わる場合に限って使い、自分で妥当に判断できることは聞かない」「options は 2〜6 個、各 1 行の短い文」を指示。schema の `required` には入れない（質問が無い通常応答で省略できるようにする）。
+- **UI の流れ**: `print_ai_message` → `print_ai_question`（`? 質問文`、AI 応答色。ピッカーは消えるので質問文は通常出力としてスクロールバックに残す）→ `ask_question`（ピッカー）→ `print_question_answer`（`[aish] 選んだ内容`。aishプロンプトのエコーと同じ見た目 = ユーザの発言として残す）→ `send_with_spinner`。
+  - 単一選択: ↑↓/Home/End で移動、Enter で確定。複数選択: Space（全角空白も可）でチェック切り替え、Enter で確定。Esc / Ctrl+C / Ctrl+D で取消。
+  - **「その他（自由入力）」**: 選択肢の末尾に `QUESTION_OTHER_LABEL`（英語固定 `Other (type your answer)`。UI 文言は英語固定の方針）を自動追加（ユーザ決定）。選ぶ（複数選択ではチェックして Enter）と行エディタ（ラベル `answer>`）が開き、入力した自由文を回答に含める。エディタの取消・空入力は**選択状態を保ったままピッカーへ戻る**（`sel` / `checked` は `ask_question` が保持）。行エディタは `show_command_editor` の本体を `show_line_editor(label, initial, display)` に切り出して共用（制約は同じ: anchor を記録しない / `MINIBUFFER_ACTIVE` を立てない / 履歴に push しない / echo しない）。
+  - **複数選択で何も選ばず Enter = 「該当なし」**（ユーザ決定。キャンセルではない）。AI へは `該当なし(どの選択肢も選ばれませんでした)`、画面エコーは `(none)`。
+  - **取消 = 対話終了**（AI に問わない）。`run()` のループを `break` して通常の終了 refresh（`kill_line` → `resync` → `refresh_prompt`）に入る。
+- **ピッカー実装**（`show_choice_picker` / `render_choices` / `choice_step`）: `/model` の `show_picker`（§ 15.12）と同じ方式で、main スレッドが fd0 を直読みする同期関数（入力スレッドは対話中 parked）、領域は `\n`×N で確保 → 原点へ戻る相対描画、DECSTBM 不使用、終了時に領域を消去、stdout 専用。既存 `show_picker` には手を入れず別関数にした（`/model` 系の回帰を避けるため）。
+  - **各行を `truncate_to_width` で端末幅未満に切り詰める**: 相対描画は「1 項目 = 画面 1 行」前提だが、選択肢は AI 由来で長さ不定・全角混在のため、折り返すと行数がずれて描画が崩れる。最終桁に書くと自動折り返しする端末があるので 1 桁余らせる。
+  - **bracketed paste の本文は選択キーとして解釈しない**（確認プロンプトと同じ扱い）。貼り付けに含まれる改行が Enter になり、意図しない回答が AI に送られるのを防ぐ。
+  - `Tok::Eof`（入力が閉じた）は取消扱いで抜ける（無限ループ防止）。
+- **記録**: `record_ai_exchange` に `question: Option<&Question>` を追加し、`[ai/<kind> asks (single|multiple)] 質問文 [options: a | b]` の注釈を残す（他 backend へ切り替えたときの文脈用）。回答は次ターンの `[aish→<kind>]> 質問「…」への回答: …` として記録される。
+- **検証**: 純関数のテスト（`choice_step` / `truncate_to_width` / `render_choices` / `Question::from_value` / 回答文言）に加え、偽 generic backend を PTY で駆動する E2E（2026-12、Linux）で 単一選択 / 複数選択 / 該当なし / その他 / その他取消→選び直し / 貼り付け無視 / Esc 取消 を確認。いずれも「質問付き応答の commands は実行されない」「選択だけでは何も実行されない」「次ターンのコマンドは通常どおり確認が出る」を満たす。**Windows 実機は未確認**。
+- **既知の制約**: claude / grok 以外は指示文頼みなので、`question` を出さない・形式を崩すことがある（その場合は従来どおり文章での質問になる）。選択肢が端末の高さを超える場合はスクロール表示（`show_picker` と同じ）。

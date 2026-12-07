@@ -1,4 +1,4 @@
-use crate::ai::{BackendKind, ProposedCommand, Risk};
+use crate::ai::{BackendKind, ProposedCommand, Question, Risk};
 use crate::config::DisplayConfig;
 use crate::vetted_command::VettedCommand;
 use std::io::{self, Write};
@@ -837,6 +837,273 @@ fn show_picker_impl(title: &str, items: &[String], current: Option<usize>) -> Op
     result
 }
 
+/// 質問の選択肢末尾に自動追加する「その他 (自由入力)」項目の表示名。
+/// UI 文言は英語固定 (確認プロンプトの説明行等と同じ方針)。
+const QUESTION_OTHER_LABEL: &str = "Other (type your answer)";
+
+/// `ask_question` の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionOutcome {
+    /// 回答した。`selected` は `Question::options` の index (昇順)。`other` は
+    /// 「その他」で入力した自由文 (前後空白除去済み・非空)。複数選択で何も選ばず
+    /// Enter した場合は `selected` 空 + `other` None (= 該当なし)。
+    Answered {
+        selected: Vec<usize>,
+        other: Option<String>,
+    },
+    /// Esc / Ctrl+C / Ctrl+D で取り消した (対話を終了する)。
+    Cancelled,
+}
+
+/// 質問ピッカーの 1 キー分の状態遷移 (純関数、golden test 対象)。
+#[derive(Debug, PartialEq, Eq)]
+enum ChoiceAction {
+    Move(usize),
+    /// チェックボックスの切り替え (複数選択のみ)。
+    Toggle(usize),
+    Confirm,
+    Cancel,
+    Ignore,
+}
+
+fn choice_step(sel: usize, len: usize, multiple: bool, tok: &Tok) -> ChoiceAction {
+    match tok {
+        Tok::Up => ChoiceAction::Move(sel.saturating_sub(1)),
+        Tok::Down => ChoiceAction::Move((sel + 1).min(len.saturating_sub(1))),
+        Tok::Home => ChoiceAction::Move(0),
+        Tok::End => ChoiceAction::Move(len.saturating_sub(1)),
+        // Space = チェック切り替え (複数選択のみ。IME オン時の全角空白も受理)。
+        // 単一選択では無視する (確定は Enter だけ = 打ち間違いで確定させない)。
+        Tok::Char(' ') | Tok::Char('\u{3000}') if multiple => ChoiceAction::Toggle(sel),
+        Tok::Enter => ChoiceAction::Confirm,
+        // Esc / Ctrl+C / Ctrl+D = 取消。confirm / picker と揃える。
+        Tok::Esc | Tok::Ctrl(0x03) | Tok::Ctrl(0x04) => ChoiceAction::Cancel,
+        _ => ChoiceAction::Ignore,
+    }
+}
+
+/// 表示幅 `max` 桁に収まるよう切り詰める (純関数)。超える場合は末尾を `…` にする。
+/// 質問ピッカーは「1 項目 = 画面 1 行」前提の相対描画なので、折り返しを起こす長い
+/// 選択肢 (AI 由来で長さ不定・全角混在) を必ずここで 1 行に収める。
+fn truncate_to_width(s: &str, max: usize) -> String {
+    let total: usize = s.chars().map(char_width).sum();
+    if total <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    for c in s.chars() {
+        let cw = char_width(c);
+        // 末尾の `…` (幅 1) の分を残す。
+        if w + cw > max - 1 {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push('\u{2026}');
+    out
+}
+
+/// 質問ピッカー領域を描画する (`render_picker` と同じ契約: 原点開始・最終行末で終わる)。
+/// `items` は制御文字を可視化済みの表示文字列。`cols` は端末幅で、各行をこれ未満に収める。
+#[allow(clippy::too_many_arguments)]
+fn render_choices<W: Write>(
+    out: &mut W,
+    items: &[String],
+    checked: &[bool],
+    sel: usize,
+    top: usize,
+    view_h: usize,
+    multiple: bool,
+    cols: usize,
+) {
+    // 最終桁に書くと自動折り返しで行が増える端末があるので 1 桁余らせる。
+    let width = cols.saturating_sub(1).max(1);
+    let keys = if multiple {
+        "\u{2191}\u{2193} Space=toggle Enter=confirm Esc=cancel"
+    } else {
+        "\u{2191}\u{2193} Enter=select Esc=cancel"
+    };
+    let hint = truncate_to_width(&format!("[{}/{}] ({keys})", sel + 1, items.len()), width);
+    let _ = write!(out, "\x1b[2K\x1b[38;5;245m{hint}\x1b[0m");
+    let end = (top + view_h).min(items.len());
+    for (offset, item) in items[top..end].iter().enumerate() {
+        let idx = top + offset;
+        let cursor = if idx == sel { "> " } else { "  " };
+        let mark = match (multiple, checked[idx]) {
+            (true, true) => "[x] ",
+            (true, false) => "[ ] ",
+            (false, _) => "",
+        };
+        let line = truncate_to_width(&format!("{cursor}{mark}{item}"), width);
+        let _ = write!(out, "\r\n\x1b[2K");
+        if idx == sel {
+            let _ = write!(out, "\x1b[7m{line}\x1b[0m");
+        } else {
+            let _ = write!(out, "{line}");
+        }
+    }
+    let _ = out.flush();
+}
+
+/// 質問ピッカー本体。`show_picker` と同じく **main スレッドが fd0 を直接読む同期
+/// ブロッキング関数** で、領域は `\n`×N で確保 → 原点へ戻る相対描画 (DECSTBM 不使用)、
+/// 終了時に領域を消去して原点へ戻る。stdout 専用で PTY には書かない。
+/// `sel` / `checked` は呼び出し側が保持する (自由入力の取消でピッカーへ戻ったとき復元)。
+/// 戻り値: true = Enter で確定 / false = 取消。
+fn show_choice_picker(
+    items: &[String],
+    multiple: bool,
+    sel: &mut usize,
+    checked: &mut [bool],
+) -> bool {
+    let (rows, cols) = terminal_size();
+    let max_visible = (rows as usize).saturating_sub(2).max(1);
+    let view_h = items.len().min(max_visible);
+    let total_lines = view_h + 1; // ヒント行 + item 可視行
+
+    let mut stdout = io::stdout();
+    for _ in 0..total_lines {
+        let _ = stdout.write_all(b"\n");
+    }
+    let _ = write!(stdout, "\x1b[{total_lines}A");
+    let _ = stdout.flush();
+
+    let mut top = 0usize;
+    let mut src = StdinSource::new();
+    let mut pasting = false;
+    let mut first = true;
+    let confirmed = loop {
+        if *sel < top {
+            top = *sel;
+        } else if *sel >= top + view_h {
+            top = *sel + 1 - view_h;
+        }
+        if !first {
+            picker_move_to_origin(&mut stdout, total_lines);
+        }
+        first = false;
+        render_choices(
+            &mut stdout,
+            items,
+            checked,
+            *sel,
+            top,
+            view_h,
+            multiple,
+            cols as usize,
+        );
+        // 次の有効キーまで読む。bracketed paste の本文は選択キーとして解釈しない
+        // (貼り付けに含まれる改行 = Enter で意図しない回答を AI に送らないため。
+        //  確認プロンプトと同じ扱い)。
+        let tok = loop {
+            let ev = input::next_event(&mut src);
+            match ev.tok {
+                Tok::PasteStart => pasting = true,
+                Tok::PasteEnd => pasting = false,
+                // 入力が閉じた (EOF) ら取消扱いで抜ける (無限ループ防止)。
+                Tok::Eof => break Tok::Esc,
+                _ if pasting => {}
+                t => break t,
+            }
+        };
+        match choice_step(*sel, items.len(), multiple, &tok) {
+            ChoiceAction::Move(n) => *sel = n,
+            ChoiceAction::Toggle(i) => checked[i] = !checked[i],
+            ChoiceAction::Confirm => break true,
+            ChoiceAction::Cancel => break false,
+            ChoiceAction::Ignore => {}
+        }
+    };
+    picker_move_to_origin(&mut stdout, total_lines);
+    let _ = write!(stdout, "\x1b[0J");
+    let _ = stdout.flush();
+    confirmed
+}
+
+/// AI の選択式の質問 (`Question`) をユーザに尋ねる。`multiple` = false はラジオ (↑↓ +
+/// Enter)、true はチェックボックス (Space で切り替え + Enter)。選択肢の末尾に
+/// 「その他 (自由入力)」を自動で追加し、選ばれたら行エディタで自由文を受け取る
+/// (取消・空入力ならピッカーへ戻る)。
+///
+/// **信頼の根幹**: ここは承認画面ではない。戻り値は「何を選んだか」だけで、呼び出し側
+/// (`conversation`) はそれを AI への次の質問文にするだけ。コマンドは実行しない。
+/// 選択肢は AI 由来の未信頼文字列なので制御文字を可視化して描く。
+/// main スレッド同期 (入力スレッド parked 中に呼ぶ。`show_picker` / `show_command_editor`
+/// と同じ前提)。
+pub fn ask_question(question: &Question, display: &DisplayConfig) -> QuestionOutcome {
+    let n = question.options.len();
+    let mut items: Vec<String> = question
+        .options
+        .iter()
+        .map(|o| visualize_control_line(o))
+        .collect();
+    items.push(QUESTION_OTHER_LABEL.to_string());
+    let mut checked = vec![false; n + 1];
+    let mut sel = 0usize;
+    loop {
+        if !show_choice_picker(&items, question.multiple, &mut sel, &mut checked) {
+            return QuestionOutcome::Cancelled;
+        }
+        let other_chosen = if question.multiple {
+            checked[n]
+        } else {
+            sel == n
+        };
+        let other = if other_chosen {
+            let label = format!("{}answer>\x1b[0m ", "\x1b[38;5;141m");
+            match show_line_editor(&label, "", display) {
+                Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                // 取消 / 空入力 → 選択状態を保ったままピッカーへ戻る。
+                _ => continue,
+            }
+        } else {
+            None
+        };
+        let selected: Vec<usize> = if question.multiple {
+            (0..n).filter(|&i| checked[i]).collect()
+        } else if sel < n {
+            vec![sel]
+        } else {
+            Vec::new()
+        };
+        return QuestionOutcome::Answered { selected, other };
+    }
+}
+
+/// AI の質問文を表示する (AI 応答と同じ色、先頭に `? `)。ピッカーは描画後に消えるので、
+/// 質問文はここで通常出力として残す (スクロールバックで経緯が追える)。
+pub fn print_ai_question(question: &Question, display: &DisplayConfig) {
+    let color = build_color_start(&display.ai_color);
+    for (i, line) in question.text.lines().enumerate() {
+        // AI 出力は未信頼。行内の制御文字を可視化してから描画する。
+        let line = visualize_control_line(line);
+        let head = if i == 0 { "? " } else { "  " };
+        println!("{color}{head}{line}\x1b[K\x1b[0m");
+    }
+    io::stdout().flush().ok();
+}
+
+/// 質問への回答を、aishプロンプトのエコーと同じ見た目 (`[aish] ...`) で表示する
+/// (= ユーザの発言として残す)。`answer` は表示用の短い文字列で、AI 由来の選択肢を
+/// 含むため制御文字を可視化する。
+pub fn print_question_answer(answer: &str, display: &DisplayConfig) {
+    let label = format!(
+        "{}{}\x1b[0m ",
+        build_color_start(&display.prompt_color),
+        display.prompt_label
+    );
+    for line in answer.lines() {
+        let line = visualize_control_line(line);
+        println!("{label}{line}\x1b[K\x1b[0m");
+    }
+    io::stdout().flush().ok();
+}
+
 /// パススルーモードで入力を読む。Ctrl+/でaishプロンプトを開く。
 /// それ以外のキー入力はPTYに直送される。
 pub fn passthrough_read(tx: &Sender<InputEvent>, input_bg: &str, aish_label: &str) {
@@ -1449,10 +1716,17 @@ fn show_minibuffer(
 ///
 /// 戻り値: `Some(編集後文字列)` = Enter 確定 / `None` = 取消 (ESC/Ctrl+C/Ctrl+//空 Ctrl+D)。
 pub fn show_command_editor(initial: &str, display: &DisplayConfig) -> Option<String> {
+    // ブランド色 (紫 141)。危険度色の橙 208 と被らせない。
+    show_line_editor("\x1b[38;5;141medit>\x1b[0m ", initial, display)
+}
+
+/// `show_command_editor` (確認プロンプトの e=編集) と質問の自由入力 (`ask_question` の
+/// 「その他」) が共用する行エディタ本体。前提・制約は `show_command_editor` の doc と同じ
+/// (main スレッド同期 / anchor を記録しない / `MINIBUFFER_ACTIVE` を立てない / 履歴に
+/// push しない / `"exit"` 特例なし / echo しない)。違いはラベルと初期テキストだけ。
+fn show_line_editor(label: &str, initial: &str, display: &DisplayConfig) -> Option<String> {
     let mut stdout = io::stdout();
     let input_bg = &display.input_color;
-    // ブランド色 (紫 141)。危険度色の橙 208 と被らせない。
-    let label = "\x1b[38;5;141medit>\x1b[0m ";
     let label_width = visible_width(label);
     let (rows, cols) = terminal_size();
     let max_rows = (rows / 2).max(1);
@@ -1556,6 +1830,88 @@ mod tests {
         assert!(s.contains("38;5;196")); // コマンドは Red 色
         assert!(s.contains("CONF")); // Exec? ラベルと [options] ブラケットは confirm_color を維持
         assert!(s.contains("[y/n/e]")); // 最後のコマンド (index==total)
+    }
+
+    #[test]
+    fn choice_step_navigation_and_keys() {
+        // 移動は端で止まる (picker_step と同じ)。
+        assert_eq!(choice_step(0, 3, false, &Tok::Up), ChoiceAction::Move(0));
+        assert_eq!(choice_step(2, 3, false, &Tok::Down), ChoiceAction::Move(2));
+        assert_eq!(choice_step(1, 3, true, &Tok::Down), ChoiceAction::Move(2));
+        assert_eq!(choice_step(2, 3, true, &Tok::Home), ChoiceAction::Move(0));
+        assert_eq!(choice_step(0, 3, true, &Tok::End), ChoiceAction::Move(2));
+        // Enter = 確定 (単一・複数とも)。
+        assert_eq!(choice_step(1, 3, false, &Tok::Enter), ChoiceAction::Confirm);
+        assert_eq!(choice_step(1, 3, true, &Tok::Enter), ChoiceAction::Confirm);
+        // Space = 複数選択だけチェック切り替え。単一選択では無視 (確定させない)。
+        assert_eq!(
+            choice_step(1, 3, true, &Tok::Char(' ')),
+            ChoiceAction::Toggle(1)
+        );
+        assert_eq!(
+            choice_step(1, 3, true, &Tok::Char('\u{3000}')),
+            ChoiceAction::Toggle(1)
+        );
+        assert_eq!(
+            choice_step(1, 3, false, &Tok::Char(' ')),
+            ChoiceAction::Ignore
+        );
+        // 取消。
+        for t in [Tok::Esc, Tok::Ctrl(0x03), Tok::Ctrl(0x04)] {
+            assert_eq!(choice_step(1, 3, true, &t), ChoiceAction::Cancel);
+        }
+        // その他の文字は無視 (y 等で確定しない = 承認画面ではない)。
+        assert_eq!(
+            choice_step(1, 3, true, &Tok::Char('y')),
+            ChoiceAction::Ignore
+        );
+    }
+
+    #[test]
+    fn truncate_to_width_fits_one_row() {
+        assert_eq!(truncate_to_width("abc", 10), "abc");
+        assert_eq!(truncate_to_width("abcdef", 6), "abcdef");
+        assert_eq!(truncate_to_width("abcdefg", 6), "abcde\u{2026}");
+        // 全角は幅 2。途中で割らずに収まる所で切る。
+        assert_eq!(truncate_to_width("日本語テキスト", 7), "日本語\u{2026}");
+        assert_eq!(truncate_to_width("日本語", 6), "日本語");
+        assert_eq!(truncate_to_width("abc", 0), "");
+        assert_eq!(truncate_to_width("abc", 1), "\u{2026}");
+    }
+
+    #[test]
+    fn render_choices_marks_and_never_wraps() {
+        let items: Vec<String> = vec![
+            "nginx".to_string(),
+            "とても長い選択肢の説明文がここに入ります".to_string(),
+            "Other (type your answer)".to_string(),
+        ];
+        // 複数選択: チェック状態とカーソル行 (反転) が出る。
+        let mut out: Vec<u8> = Vec::new();
+        render_choices(&mut out, &items, &[true, false, false], 1, 0, 3, true, 20);
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("  [x] nginx"));
+        assert!(s.contains("\x1b[7m> [ ] "));
+        assert!(s.contains("Space=toggle") || s.contains('\u{2026}'));
+        // どの行も端末幅未満 (折り返さない = 相対描画が崩れない)。
+        for row in s.split("\r\n") {
+            let plain = strip_ansi_escapes::strip(row.as_bytes());
+            let w: usize = std::str::from_utf8(&plain)
+                .unwrap()
+                .chars()
+                .map(char_width)
+                .sum();
+            assert!(w < 20, "row too wide ({w}): {row:?}");
+        }
+        // 末尾改行を出さない (予約領域を超える scroll を起こさない)。
+        assert!(!s.ends_with('\n'));
+        // 単一選択: チェックボックスは出ない。
+        let mut out: Vec<u8> = Vec::new();
+        render_choices(&mut out, &items, &[false; 3], 0, 0, 3, false, 80);
+        let s = String::from_utf8(out).unwrap();
+        assert!(!s.contains("[ ]") && !s.contains("[x]"));
+        assert!(s.contains("\x1b[7m> nginx"));
+        assert!(s.contains("Enter=select"));
     }
 
     #[test]

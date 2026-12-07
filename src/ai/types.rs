@@ -123,6 +123,68 @@ impl<'de> Deserialize<'de> for ProposedCommand {
     }
 }
 
+/// AI がユーザに選択肢から選んでもらうための質問 (応答 JSON の `question`、任意)。
+/// `multiple` = false はラジオボタン相当 (1 つ選択)、true はチェックボックス相当 (複数選択)。
+///
+/// **信頼の根幹**: 選択は実行ではない。選んだ結果は次ターンの user prompt として AI に
+/// 送るだけで、ここからコマンドを組み立てて PTY へ送ることは絶対にしない (コマンドは必ず
+/// `commands` → confirm prompt を通す)。`text` / `options` は AI 由来の未信頼文字列なので
+/// 描画側が制御文字を可視化する (`ui::ask_question`)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    /// 選択肢 (1 個以上、空要素なし)。「その他 (自由入力)」は UI 側が末尾に自動追加する。
+    pub options: Vec<String>,
+    pub multiple: bool,
+}
+
+impl Question {
+    /// JSON 値から寛容に組み立てる (純関数)。**不正・欠落は `None` = 質問なし** に倒し、
+    /// 応答全体の deserialize は失敗させない (JSON Schema を強制できない backend が崩れた
+    /// `question` を返しても、message / commands は従来どおり使えるようにするため)。
+    /// - object でない / `text` が文字列でない or 空 / 有効な選択肢が 1 つも無い → `None`
+    /// - `options` の要素は文字列のみ採用し、前後空白を除いた空要素は捨てる
+    /// - `multiple` は bool のみ採用、欠落・非 bool は false (ラジオ = より限定的な側)
+    pub(crate) fn from_value(v: &serde_json::Value) -> Option<Question> {
+        let obj = v.as_object()?;
+        let text = obj.get("text")?.as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let options: Vec<String> = obj
+            .get("options")?
+            .as_array()?
+            .iter()
+            .filter_map(|o| o.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if options.is_empty() {
+            return None;
+        }
+        let multiple = obj
+            .get("multiple")
+            .and_then(|m| m.as_bool())
+            .unwrap_or(false);
+        Some(Question {
+            text: text.to_string(),
+            options,
+            multiple,
+        })
+    }
+}
+
+/// `AiResponse.question` 用の寛容 deserialize。どんな JSON 値が来てもエラーにせず、
+/// `Question::from_value` が解釈できなければ `None`。
+fn deserialize_question_lenient<'de, D>(deserializer: D) -> Result<Option<Question>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(Question::from_value))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AiResponse {
     pub message: String,
@@ -134,6 +196,11 @@ pub struct AiResponse {
     /// 後方互換で調査ループが壊れない。
     #[serde(default = "default_command_result_followup")]
     pub command_result_followup: bool,
+    /// ユーザへの選択式の質問 (任意)。`Some` のとき **`commands` は無視する** (答えで
+    /// 提案が変わるはず = 実行しない側に倒す。`conversation::AiConversation::run`)。
+    /// 欠落・不正は `None` (= 従来動作)。
+    #[serde(default, deserialize_with = "deserialize_question_lenient")]
+    pub question: Option<Question>,
 }
 
 fn default_command_result_followup() -> bool {
@@ -454,6 +521,53 @@ impl From<std::io::Error> for AiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_from_value_is_lenient() {
+        let q = |s: &str| Question::from_value(&serde_json::from_str(s).unwrap());
+        // 正常: multiple 欠落は false (ラジオ)。前後空白は除去。
+        let ok = q(r#"{"text":" どれ? ","options":[" a ","b"]}"#).unwrap();
+        assert_eq!(ok.text, "どれ?");
+        assert_eq!(ok.options, vec!["a".to_string(), "b".to_string()]);
+        assert!(!ok.multiple);
+        assert!(
+            q(r#"{"text":"t","options":["a"],"multiple":true}"#)
+                .unwrap()
+                .multiple
+        );
+        // 非文字列・空の選択肢は捨てる。残りが 1 つでもあれば有効。
+        let mixed = q(r#"{"text":"t","options":["a", 1, "", "  ", null, "b"]}"#).unwrap();
+        assert_eq!(mixed.options, vec!["a".to_string(), "b".to_string()]);
+        // multiple が bool でなければ false。
+        assert!(
+            !q(r#"{"text":"t","options":["a"],"multiple":"yes"}"#)
+                .unwrap()
+                .multiple
+        );
+        // 不正は None (質問なし = 従来動作)。
+        assert!(q(r#"{"text":"","options":["a"]}"#).is_none());
+        assert!(q(r#"{"text":"t","options":[]}"#).is_none());
+        assert!(q(r#"{"text":"t","options":["", " "]}"#).is_none());
+        assert!(q(r#"{"text":"t"}"#).is_none());
+        assert!(q(r#"{"options":["a"]}"#).is_none());
+        assert!(q(r#"{"text":1,"options":["a"]}"#).is_none());
+        assert!(q(r#""just a string""#).is_none());
+        assert!(q("null").is_none());
+    }
+
+    #[test]
+    fn ai_response_question_never_fails_whole_response() {
+        // question が null / 不正型でも応答全体は parse でき、question は None。
+        for body in [
+            r#"{"message":"m","commands":[],"question":null}"#,
+            r#"{"message":"m","commands":[],"question":42}"#,
+            r#"{"message":"m","commands":[],"question":{"text":"t","options":"a,b"}}"#,
+        ] {
+            let r: AiResponse = serde_json::from_str(body).unwrap();
+            assert!(r.question.is_none(), "body: {body}");
+            assert_eq!(r.message, "m");
+        }
+    }
 
     #[test]
     fn proposed_command_deserializes_bare_string_backward_compat() {

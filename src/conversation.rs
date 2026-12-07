@@ -162,11 +162,20 @@ impl AiConversation<'_> {
                 Ok(response) => {
                     // 注釈 append → mark_sent_for の順序不変条件ごと
                     // record_ai_exchange にカプセル化されている。
+                    // 選択式の質問がある応答では commands を無視する (答えによって提案が
+                    // 変わるはず = 実行しない側に倒す)。記録・表示・実行のどこにも出さない。
+                    let question = response.question.as_ref();
+                    let commands: &[ai::ProposedCommand] = if question.is_some() {
+                        &[]
+                    } else {
+                        &response.commands
+                    };
                     self.ring_buffer.record_ai_exchange(
                         self.kind,
                         &last_prompt_for_annotation,
                         &response.message,
-                        &response.commands,
+                        commands,
+                        question,
                     );
 
                     let msg_model = self.ai_session.model();
@@ -179,14 +188,36 @@ impl AiConversation<'_> {
                         self.display,
                     );
 
+                    // 選択式の質問: ユーザに選んでもらい、その回答を次ターンの入力として
+                    // AI に送る。**選択は実行ではない** (回答は AI への文章になるだけで、
+                    // コマンドは次の応答の commands → confirm prompt を必ず通る)。
+                    if let Some(q) = question {
+                        ui::print_ai_question(q, self.display);
+                        match ui::ask_question(q, self.display) {
+                            ui::QuestionOutcome::Cancelled => break,
+                            ui::QuestionOutcome::Answered { selected, other } => {
+                                ui::print_question_answer(
+                                    &format_question_answer_display(q, &selected, other.as_deref()),
+                                    self.display,
+                                );
+                                let answer_text =
+                                    build_question_answer_text(q, &selected, other.as_deref());
+                                let context = self.ring_buffer.get_unsent_for(self.kind);
+                                last_prompt_for_annotation = answer_text.clone();
+                                ai_result = self.send_with_spinner(&context, &answer_text);
+                                continue;
+                            }
+                        }
+                    }
+
                     // コマンド提案がない場合は対話終了
-                    if response.commands.is_empty() {
+                    if commands.is_empty() {
                         break;
                     }
 
-                    ui::print_ai_commands(&response.commands, self.display);
+                    ui::print_ai_commands(commands, self.display);
 
-                    let (executed, outcome) = match self.confirm_and_execute(&response.commands)? {
+                    let (executed, outcome) = match self.confirm_and_execute(commands)? {
                         ExecReport::PtyDied => return Ok(ConversationEnd::PtyDied),
                         ExecReport::Done { executed, outcome } => (executed, outcome),
                     };
@@ -612,6 +643,54 @@ fn build_follow_up_text(outcome: &ExecOutcome, executed: &[String]) -> String {
     }
 }
 
+/// 質問への回答で選ばれた選択肢の文字列 (index 昇順)。範囲外 index は無視する。
+fn selected_option_labels<'a>(q: &'a ai::Question, selected: &[usize]) -> Vec<&'a str> {
+    selected
+        .iter()
+        .filter_map(|&i| q.options.get(i))
+        .map(String::as_str)
+        .collect()
+}
+
+/// 質問への回答を AI に送る user_prompt 文言を組み立てる (純関数、テスト対象)。
+/// 質問文を添えるのは、内部履歴を持たない / 文脈が薄い backend でも「何への回答か」が
+/// 単体で分かるようにするため。何も選ばれなかった (複数選択で空のまま Enter) 場合は
+/// 「該当なし」と明示する (無回答と区別する)。
+fn build_question_answer_text(q: &ai::Question, selected: &[usize], other: Option<&str>) -> String {
+    let labels = selected_option_labels(q, selected);
+    let mut parts: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
+    if let Some(o) = other {
+        parts.push(format!("その他(自由入力): {o}"));
+    }
+    let answer = if parts.is_empty() {
+        "該当なし(どの選択肢も選ばれませんでした)".to_string()
+    } else {
+        parts.join(", ")
+    };
+    format!("質問「{}」への回答: {answer}", q.text)
+}
+
+/// 質問への回答を画面にエコーする短い文字列 (純関数、テスト対象)。
+/// AI へ送る文言 (`build_question_answer_text`) と違い質問文は繰り返さない (直前に表示済み)。
+fn format_question_answer_display(
+    q: &ai::Question,
+    selected: &[usize],
+    other: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = selected_option_labels(q, selected)
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Some(o) = other {
+        parts.push(o.to_string());
+    }
+    if parts.is_empty() {
+        "(none)".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
 /// Y/n/a 確認の入力イベントを 1 決定に解決するまで待つ。
 /// 確認待ち中に届く無関係イベント (PtyData / PassthroughEnded / AiPrompt) は
 /// 無視して読み直す。channel 切断 (入力スレッド消滅 = 退出間際) は Skip 扱い (旧挙動互換)。
@@ -825,6 +904,68 @@ mod tests {
         // e=編集は confirm ループ内で処理する ConfirmDecision::Edit を返す (§ 15.15)。
         let rx = rx_with(vec![ui::InputEvent::Confirm(ui::ConfirmChoice::Edit)]);
         assert_eq!(wait_confirm_decision(&rx), ConfirmDecision::Edit);
+    }
+
+    fn sample_question(multiple: bool) -> ai::Question {
+        ai::Question {
+            text: "どのサービスを再起動しますか".to_string(),
+            options: vec![
+                "nginx".to_string(),
+                "redis".to_string(),
+                "postgres".to_string(),
+            ],
+            multiple,
+        }
+    }
+
+    #[test]
+    fn question_answer_text_single_and_multiple() {
+        let q = sample_question(false);
+        assert_eq!(
+            build_question_answer_text(&q, &[1], None),
+            "質問「どのサービスを再起動しますか」への回答: redis"
+        );
+        let q = sample_question(true);
+        assert_eq!(
+            build_question_answer_text(&q, &[0, 2], None),
+            "質問「どのサービスを再起動しますか」への回答: nginx, postgres"
+        );
+        assert_eq!(
+            format_question_answer_display(&q, &[0, 2], None),
+            "nginx, postgres"
+        );
+    }
+
+    #[test]
+    fn question_answer_text_none_selected_is_explicit() {
+        // 複数選択で何も選ばず Enter = 「該当なし」として AI に送る (ユーザ指定)。
+        let q = sample_question(true);
+        assert_eq!(
+            build_question_answer_text(&q, &[], None),
+            "質問「どのサービスを再起動しますか」への回答: 該当なし(どの選択肢も選ばれませんでした)"
+        );
+        assert_eq!(format_question_answer_display(&q, &[], None), "(none)");
+    }
+
+    #[test]
+    fn question_answer_text_other_free_input() {
+        // 「その他」の自由入力は選択肢と区別して伝える。
+        let q = sample_question(false);
+        assert_eq!(
+            build_question_answer_text(&q, &[], Some("memcached")),
+            "質問「どのサービスを再起動しますか」への回答: その他(自由入力): memcached"
+        );
+        let q = sample_question(true);
+        assert_eq!(
+            build_question_answer_text(&q, &[0], Some("memcached")),
+            "質問「どのサービスを再起動しますか」への回答: nginx, その他(自由入力): memcached"
+        );
+        assert_eq!(
+            format_question_answer_display(&q, &[0], Some("memcached")),
+            "nginx, memcached"
+        );
+        // 範囲外 index は無視 (パニックしない)。
+        assert_eq!(format_question_answer_display(&q, &[9], None), "(none)");
     }
 
     #[test]
