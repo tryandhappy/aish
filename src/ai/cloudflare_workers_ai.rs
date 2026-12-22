@@ -28,9 +28,12 @@ const DEFAULT_MODEL: &str = "@cf/zai-org/glm-5.3";
 /// kimi-k2.7-code は 2026-11-20 に廃止 (410 Gone)** のため削除。公式の後継推奨は frontier =
 /// deepseek-v4.1-flash-1017 / glm-5.3、小型 = gemma-4-26b-a4b-it / qwen3.8-27b。2026-11-12 追加の
 /// inkling-2-small (1M ctx・function calling、Workers Paid 必須) を追加。gpt-oss-120b は現行維持。
+/// 2026-12-22: deepseek-v4.1-flash を 1017 → 1214 (2026-12-14 公開の更新版、同価格・Workers Paid 必須)
+/// に差し替え。1017 は 2026-12-28 に 1214 へ自動エイリアスされる (リクエスト自体は通り続ける)。
+/// 他 5 種は Workers AI のモデルページが現存することを確認。
 const MODEL_DEFAULTS: &[&str] = &[
     "@cf/zai-org/glm-5.3",
-    "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "@cf/qwen/qwen3.8-27b",
     "@cf/google/gemma-4-26b-a4b-it",
     "@cf/thinkingmachines/inkling-2-small",

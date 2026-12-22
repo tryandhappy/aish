@@ -9,18 +9,26 @@ use crate::config::{AiConfig, LogConfig, OptionLists};
 const EFFORT_DEFAULTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。値は流動的なので best-effort。更新はリリース必要。
-/// 2026-11 現況スナップショット (copilot 未インストールのため slug は docs.github.com の
-/// supported-models の表示名 + 公式 `--model` 例 (`claude-haiku-4.5` / `gpt-6-astra`) から
-/// 組み立てた best-effort)。copilot は Anthropic/Gemini を dot 形式 (`claude-opus-5.5`)、
-/// OpenAI を dash 形式 (`gpt-6.2-sol`) で持つ。CLI に auto model selection もあるが headless での
-/// `--model auto` 可否が未実測なので採用見送り。Claude Opus 5 は supported-models から消えたため除外。
+/// 2026-12-22 現況スナップショット (copilot 未インストールのため slug は github/docs の
+/// supported-models データ (GA かつ CLI 対応) の表示名 + 公式 `--model` 例 (`claude-haiku-4.5` /
+/// `gpt-6-astra`) から組み立てた best-effort)。copilot は Anthropic を dot 形式
+/// (`claude-opus-5.6`)、OpenAI を dash 形式 (`gpt-6.3-astra`) で持つ。
+/// 先頭 `auto` は copilot 側が最適なモデルを自動選択するエイリアス = 陳腐化しない
+/// (公式 CLI リファレンスが `--model` に `auto` を渡せると明記し、changelog にも
+/// 「-p / piped stdin でも Auto を honor」とある。**実機では未検証**)。
+/// 2026-12 の入れ替え: Opus 5.6 / Sonnet 5.6 / GPT-6.3 Astra (CLI 1.0.126 で追加) / Fable 5.2 /
+/// Gemini 4 Neon を採用。Gemini 3.8 Flash は 2026-12-14 に Copilot から廃止されたため除去
+/// (同日 Grok 4.6 / Gemini 4 Argon / Claude Haiku 4.5 も廃止)。
 const MODEL_DEFAULTS: &[&str] = &[
-    "claude-opus-5.5",
-    "claude-sonnet-5.5",
+    // エイリアス (copilot が自動選択 — 陳腐化しない)
+    "auto",
+    "claude-opus-5.6",
+    "claude-sonnet-5.6",
     "claude-haiku-5.5",
+    "claude-fable-5.2",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
-    "gpt-6-astra",
-    "gemini-3.8-flash",
+    "gemini-4-neon",
     "grok-4.7",
 ];
 

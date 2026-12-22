@@ -14,6 +14,8 @@ const MAX_HISTORY_TURNS: usize = 8;
 /// 公式 docs にも無いため落とした。Gemini 4 系 (argon 等) は Gemini CLI 側が「最適化していない、
 /// Antigravity を使え」と案内しているため gemini backend には載せない (antigravity 側に置く)。
 /// 2.5 系は 2026-12-01 に 3.5-flash-lite / 3.8-flash へ自動ルーティングされる。
+/// 2026-12-22: gemini-cli 0.74.1 (npm 最新) の同梱定義で再確認し変更なし (Gemini 4 Neon/Carbon/
+/// Hydrogen・Gemini Helium は同梱定義に無く、引き続き antigravity 側に置く)。
 const MODEL_DEFAULTS: &[&str] = &[
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",

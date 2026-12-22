@@ -7,21 +7,36 @@ use super::types::{AiBackend, AiError, AiRequest, AiResponse};
 use crate::config::{AiConfig, LogConfig, OptionLists};
 
 /// `/effort` ピッカーの組み込み既定 (config 未設定時)。codex の `model_reasoning_effort`。
-/// 2026-11 現況 (codex-cli 0.160.0 バイナリの enum 実測): `max` (1 タスクに長時間) / `ultra`
-/// (subagent 分割) が追加。どちらも model 依存 (gpt-6-luna は max まで) で非対応 model では CLI がエラー。
-const EFFORT_DEFAULTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/// 2026-12-22 現況 (codex-cli 0.179.0 同梱モデルカタログの `supported_reasoning_levels` 実測):
+/// 全 gpt-6 系が low/medium/high/xhigh/max/ultra (gpt-6-luna だけ max まで)、gpt-6.3-astra は
+/// さらに `persistent` (長時間タスクを継続) を持つ。max/ultra/persistent は model 依存で、
+/// 非対応 model では CLI がエラー。`minimal` はカタログ上どの model も非対応になった
+/// (OpenAI docs も GPT-6 系は `none`/`minimal` 非対応、`low` へ移行と案内) ため候補から外した
+/// (`/effort minimal` の手入力は検証せず通すので、旧 model を使う人は引き続き指定できる)。
+const EFFORT_DEFAULTS: &[&str] = &[
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。値は流動的なので best-effort。更新はリリース必要。
 /// (codex 公式は ChatGPT ログイン時のモデル pin を非推奨。`/model -` で既定に戻せる。)
-/// 2026-11 現況 (learn.chatgpt.com/docs/models): 推奨は gpt-6.2-sol (日常) / gpt-6.2-astra (重作業)。
-/// gpt-6.1-terra は Codex CLI 0.159.0 以降が必要。gpt-5.5 は 2026-10-14 に Codex から廃止済み、
-/// gpt-5.4/gpt-5.4-mini は 2026-08-31 廃止済みのため 5.x 系はすべて除外。
+/// 2026-12-22 現況 (codex-cli 0.179.0 同梱モデルカタログの `visibility: list` を priority 順に採用):
+/// 先頭は 2026-12 追加の gpt-6.3-astra (Codex CLI 0.177.0 以降が必要)。日常用の推奨は引き続き
+/// gpt-6.2-sol。gpt-6.1-terra は 0.159.0 以降が必要。カタログには 5.6 系 / gpt-5.5 も残るが、
+/// 5.x 系は旧世代なので載せない (gpt-5.4/gpt-5.4-mini は 2026-08-31 廃止済み)。
 const MODEL_DEFAULTS: &[&str] = &[
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
-    "gpt-6.1-sol",
     "gpt-6.1-terra",
+    "gpt-6.1-sol",
     "gpt-6-astra",
+    "gpt-6-sol",
     "gpt-6-luna",
 ];
 

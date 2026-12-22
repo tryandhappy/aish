@@ -180,17 +180,17 @@ aish --ai claude --model opus --effort xhigh
 
 # Claude Code Usage
 aish --ai claude \
-  --model sonnet|opus|haiku|fable|best|claude-opus-5-5|sonnet[1m]|opus[1m] \
+  --model sonnet|opus|haiku|fable|best|claude-opus-5-6|sonnet[1m]|opus[1m] \
   --effort low|medium|high|xhigh|max|ultracode
 
 # Codex
 aish --ai codex --model gpt-6.2-sol
-aish --ai codex --model gpt-6.2-sol --effort xhigh
+aish --ai codex --model gpt-6.3-astra --effort xhigh
 
 ## Codex Usage
 aish --ai \
-  codex --model gpt-6.2-sol|gpt-6.2-astra|gpt-6.1-sol|gpt-6-luna \
-  --effort minimal|low|medium|high|xhigh|max|ultra
+  codex --model gpt-6.3-astra|gpt-6.2-sol|gpt-6.2-astra|gpt-6.1-sol|gpt-6-luna \
+  --effort low|medium|high|xhigh|max|ultra|persistent
 ```
 
 

@@ -8,9 +8,9 @@ use crate::config::{AiConfig, LogConfig, OptionLists};
 const MAX_HISTORY_TURNS: usize = 8;
 
 /// `/effort` ピッカーの組み込み既定 (config 未設定時)。agy CLI の `--effort`。
-/// 2026-11 現況: `agy --help` が `low|medium|high|xhigh|max` を列挙 (公開 help ダンプ準拠、
-/// 実機未確認の best-effort。無効値は agy 側がエラーにする)。
-const EFFORT_DEFAULTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// 2026-12-22 現況: `agy --help` (v1.6.2 実測) が `none|low|medium|high|xhigh|max` を列挙
+/// (`none` が追加された)。対応段は model 依存で、無効な組み合わせは agy 側がエラーにする。
+const EFFORT_DEFAULTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
 /// `/model` ピッカーの組み込み既定 (config 未設定時)。agy は Gemini CLI の後継で
 /// Gemini 系モデルを使う。値は流動的なので best-effort (`agy models` で最新を確認)。更新はリリース必要。
@@ -23,7 +23,16 @@ const EFFORT_DEFAULTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// claude 系は用途が特殊なので既定に出さず `agy models` / config での明示選択に委ねる。
 /// 注: Carbon は実測で effort が low/medium/high のみ (xhigh/max 無し) なので、Carbon + xhigh/max を
 /// 選ぶと agy 側がエラーにする (aish は EFFORT_DEFAULTS を共通で持つため — SPEC § 15.10)。
-const MODEL_DEFAULTS: &[&str] = &["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"];
+/// 2026-12-22: 2026-12-18 に Antigravity CLI へ追加された Gemini Helium (全プランで利用可、
+/// thinking level は Low/Medium/High(既定)/Extra の 4 段) を先頭に追加。slug `gemini-helium` は
+/// agy v1.6.2 バイナリ内の文字列 (`gemini-helium` / `gemini-helium-{low,medium,high,xhigh}`) で
+/// 確認したが、**`agy models` (要 auth) での実測はしていない** best-effort。
+const MODEL_DEFAULTS: &[&str] = &[
+    "gemini-helium",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+];
 
 /// Google Antigravity CLI backend (`agy`)。Gemini CLI の後継 (2026、`--ai antigravity`)。
 ///
@@ -248,7 +257,7 @@ mod tests {
         let backend = AntigravityBackend::new(&AiConfig::default(), &LogConfig::default());
         assert_eq!(
             backend.available_efforts(),
-            vec!["low", "medium", "high", "xhigh", "max"]
+            vec!["none", "low", "medium", "high", "xhigh", "max"]
         );
     }
 

@@ -13,12 +13,17 @@ const MAX_HISTORY_TURNS: usize = 8;
 /// の現行推奨 (2026-11-27 更新) に合わせ、フラッグシップ `qwen4-max` と標準 `qwen3.7-plus`
 /// (Qwen Code docs の Coding Plan 一覧にも掲載) に入れ替え。旧 `qwen3.8-max` は Model Studio で
 /// 「Older models」扱いになったため落とした (廃止ではない)。汎用系は API key 利用時のみ。
+/// 2026-12-22 現況 (qwen-code 0.31.0 npm 配布物のモデル定義): `MAINLINE_CODER_MODEL` = `qwen3.7-max`
+/// (Qwen OAuth の `coder-model` もこれに解決) と、Token Plan / QwenCloud 一覧にある高速 tier
+/// `qwen3.8-flash` を追加。coder 系 3 種・`qwen4-max`・`qwen3.7-plus` は同配布物の一覧に現存。
 const MODEL_DEFAULTS: &[&str] = &[
     "qwen3-coder-plus",
     "qwen3-coder-next",
     "qwen3-coder-flash",
     "qwen4-max",
+    "qwen3.7-max",
     "qwen3.7-plus",
+    "qwen3.8-flash",
 ];
 
 /// Qwen Code CLI backend。

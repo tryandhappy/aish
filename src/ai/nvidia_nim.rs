@@ -27,6 +27,8 @@ const DEFAULT_MODEL: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
 /// 2026-11 現況: 公開 `GET /v1/models` (key 無し) で実在確認した nemotron 4 種に総入れ替え
 /// (super-vl 120B は 2026-10-15 公開、ultra 550B は 2026-06-04 公開)。
 /// 2026-11-29: 同カタログで再確認し 4 種とも現存、新規の小型 `nemotron-3.5-bolt-e4b` を追加。
+/// 2026-12-22: 同カタログ (33 件) で 5 種とも現存を再確認。新規の nemotron チャットモデルは無し
+/// (`nemotron-3.5-decision-8b` は decision 用途、embed 系は対象外) のため変更なし。
 const MODEL_DEFAULTS: &[&str] = &[
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",

@@ -17,6 +17,8 @@ const EFFORT_DEFAULTS: &[&str] = &["low", "medium", "high", "xhigh"];
 /// fallback する (更新にリリースが要る)。grok 1.0.25 / grok.com アカウントで実在確認 (2026-09)。
 /// 2026-11: docs.x.ai/docs/models に載った `grok-4.7` (2026-09-21、effort low/medium/high/xhigh、
 /// 既定 high) を先頭に追加。4.5 は xhigh 非対応 (high 扱い)。
+/// 2026-12-22: xAI の docs (docs.x.ai は docs.grok.com へ移設) で再確認し、最新は引き続き
+/// grok-4.7 (effort low/medium/high(既定)/xhigh)、4.6 / 4.5 も現存のため変更なし。
 /// xAI の `<name>-latest` エイリアスは modelname 単位でしか解決せず (grok-4-latest は 4.5/4.6 に
 /// ならない)、改番で陳腐化回避に効かないため撤回済み (SPEC § 15.12)。
 const MODEL_DEFAULTS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5"];
