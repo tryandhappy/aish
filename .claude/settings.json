@@ -5,7 +5,6 @@
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-fable-5-1",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-opus-4-8"
   },
-  "model": "opusplan",
   "permissions": {
     "acceptEdits": "auto"
   },
@@ -16,10 +15,20 @@
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true
   },
-  "effort": "auto",
+  "language": "japanese",
+  "model": "fable",
+  "effort": "xhigh",
   "defaultMode": "auto",
   "editorMode": "vim",
   "skipAutoPermissionPrompt": true,
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "xhigh"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "xhigh"
+    }
+  },
   "allowedTools": [
     "Search(*)",
     "Read(*)",
