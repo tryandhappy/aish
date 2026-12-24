@@ -85,7 +85,9 @@ git tag -a "v$NEW" -m "Release v$NEW"
 
 ## 5. push 確認
 
-`AskUserQuestion` で「push しますか? (origin に main + tag を送信)」を聞き、Yes なら `git push origin main --tags`。
+`AskUserQuestion` で「push しますか? (origin に main + tag を送信)」を聞き、Yes なら `git push origin main "v$NEW"`。
+
+**`--tags` は使わない**。`--tags` は未公開のローカルタグも全部送るため、`release.yml` (`v*` タグ push で起動) がそのタグぶんも走り、意図しない版のリリースが作られる (完了順によっては `Latest` が古い版になり `aish --update` が古い版を配る)。2026-12 の v1.6.2 リリースで、ローカルにだけあった `v1.6.0` が一緒に push されて Release workflow が起動した (実行をキャンセルして回避)。
 
 ローカルバイナリの更新は提案しない。ユーザ環境の実体は `/usr/local/bin/aish` で、`~/.cargo/bin/aish` と二重になるとどちらが動いているか紛れるため (`cargo install --path .` は使わない)。
 
@@ -100,3 +102,4 @@ git tag -a "v$NEW" -m "Release v$NEW"
 - バージョン番号は SemVer (`X.Y.Z`、prerelease は `X.Y.Z-rc.N` 等のハイフン付き識別子)。`v` プレフィックスは tag 側にだけ付与し、Cargo.toml 内では付けない
 - 既に同名の tag が存在する場合は `git tag -l "v$NEW"` で事前検出して中止すること (force 上書きはしない)
 - `cargo build` が失敗 / 警告ありで終わった場合は commit 前に必ず止まる
+- push は新しいタグだけを明示する (`git push origin main "v$NEW"`)。`git push --tags` は未公開のローカルタグまで送るので使わない (§ 5)

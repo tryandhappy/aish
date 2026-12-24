@@ -137,7 +137,7 @@ AI backends（§ 15.10）:
 - **完了時、コード変更 + CLAUDE.md / SPEC.md 追記を 1 commit に自動作成してよい**（都度確認不要）。**メッセージは短く自動生成**（`Feat:`/`Fix:`/`Refactor:`/`Docs:`/`Chore:` + 1 行。body は原則なし）。
 - **PR は一切作らない**（`gh pr create` 等を提案しない）。
 - **push は別途ユーザに確認する**。
-- **タグ付け**: `git tag` + `git push --tags` で GitHub Action がリリース。`git push` は自動で行わない。
+- **タグ付け**: `git tag` + `git push origin main "v<version>"` で GitHub Action がリリース。**`git push --tags` は使わない**（未公開のローカルタグまで送られ、そのタグぶんの Release workflow も起動する — 2026-12 に v1.6.0 が巻き込まれた。詳細は `/release` スキル § 5）。`git push` は自動で行わない。
 - **リリースの既定チャネルは prerelease**。ユーザが「stable / 安定版」と明確に指示しない限り、新バージョンは prerelease（ハイフン付き識別子 or `gh release edit --prerelease --latest=false`）にする。安定版は明示要求時のみ（詳細は `/release` スキル § 1）。
 - **`cargo install --path .`（`~/.cargo/bin/aish` への配置）はしない**。ユーザ環境の実体は `/usr/local/bin/aish` で、`~/.cargo/bin/aish` と二重になるとデバッグでどちらが動いているか紛れて不便なため（ユーザ指示 2026-09）。ローカルに dev ビルドを入れて検証したい場合は `/usr/local/bin/aish` を上書き（`cargo build --release && sudo install -m 755 target/release/aish /usr/local/bin/aish`）する。
 
