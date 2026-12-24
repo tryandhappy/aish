@@ -301,7 +301,7 @@ fn push_caret(out: &mut String, c: char) {
 /// 目的: AI が返す message / 拒否コマンドを端末に出すとき、`\r` や `\x1b[2K` 等で確認画面の
 /// 見た目を送信バイトとズラす偽装 (= ユーザが見て承認した物 ≠ 実際に送る物) を防ぐ。
 /// `\n` は呼び出し側が `.lines()` で分割済みなので通常ここには来ないが、来ても `^J` に可視化される。
-fn visualize_control_line(s: &str) -> String {
+pub(crate) fn visualize_control_line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c.is_control() {

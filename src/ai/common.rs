@@ -431,7 +431,7 @@ pub(crate) fn run_cli_capture_stdout_env(
     }
 
     if !status.success() {
-        return Err(AiError::NonZeroExit { stderr });
+        return Err(AiError::NonZeroExit { stderr, stdout });
     }
 
     if stdout.trim().is_empty() {

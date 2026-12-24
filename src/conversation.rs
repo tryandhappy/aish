@@ -532,6 +532,13 @@ impl AiConversation<'_> {
 }
 
 fn format_ai_error(kind: ai::BackendKind, error: &ai::AiError) -> String {
+    // CLI 自身が stdout で報告した失敗理由 (claude headless の `result`)。文面が原因と対処を
+    // 既に含むので汎用ヒントは足さない。JSON 文字列を復号した物なので制御文字は可視化する。
+    if let ai::AiError::CliReported { .. } = error {
+        let text = error.to_string();
+        let safe: Vec<String> = text.lines().map(ui::visualize_control_line).collect();
+        return format!("[{}] {}", kind.as_str(), safe.join("\n"));
+    }
     let text = error.to_string();
     if let Some(tag) = claude_error_tag(&text) {
         // claude CLI headless のマーカー付きエラーは種類名を見出しに出し、
@@ -1047,10 +1054,34 @@ mod tests {
     fn ai_error_message_names_backend_and_hints_login_or_limit() {
         let error = ai::AiError::NonZeroExit {
             stderr: "rate limit exceeded".to_string(),
+            stdout: String::new(),
         };
         assert_eq!(
             format_ai_error(ai::BackendKind::Claude, &error),
             "[claude] AI CLI failed: rate limit exceeded\nPlease check your login or usage limit."
+        );
+    }
+
+    #[test]
+    fn ai_error_message_shows_cli_reported_reason_without_generic_hint() {
+        // claude headless が stdout で報告した失敗理由はそのまま出し、汎用ヒントは足さない。
+        let error = ai::AiError::CliReported {
+            message: "Failed to authenticate: this login reached its time limit and cannot be \
+                      renewed. Run `claude auth login` to sign in again"
+                .to_string(),
+        };
+        assert_eq!(
+            format_ai_error(ai::BackendKind::Claude, &error),
+            "[claude] AI CLI failed: Failed to authenticate: this login reached its time limit \
+             and cannot be renewed. Run `claude auth login` to sign in again"
+        );
+        // 復号済み文字列なので制御文字は caret 可視化する (改行は行区切りとして保つ)。
+        let error = ai::AiError::CliReported {
+            message: "line1\x1b[2Kx\nline2\rz".to_string(),
+        };
+        assert_eq!(
+            format_ai_error(ai::BackendKind::Claude, &error),
+            "[claude] AI CLI failed: line1^[[2Kx\nline2^Mz"
         );
     }
 
@@ -1125,6 +1156,7 @@ mod tests {
         let error = ai::AiError::NonZeroExit {
             stderr: r#"[claude-code:unrecognized_model] {"model":"Opus 5","query_source":"sdk"}"#
                 .to_string(),
+            stdout: String::new(),
         };
         assert_eq!(
             format_ai_error(ai::BackendKind::Claude, &error),
@@ -1138,6 +1170,7 @@ mod tests {
     fn ai_error_message_shows_unknown_claude_error_kind_without_hint() {
         let error = ai::AiError::NonZeroExit {
             stderr: "[claude-code:mystery_error] details here".to_string(),
+            stdout: String::new(),
         };
         assert_eq!(
             format_ai_error(ai::BackendKind::Claude, &error),

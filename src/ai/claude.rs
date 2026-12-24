@@ -74,6 +74,21 @@ fn effective_disallowed_tools(configured: &str, allow_unsafe: bool) -> String {
     tools.join(",")
 }
 
+/// claude headless (`-p --output-format json`) が非ゼロ終了時に stdout へ出す結果 JSON から、
+/// CLI 自身の失敗理由 (`result`) を取り出す (純関数)。
+/// 実測 (2026-12): 未ログイン = `"Not logged in · Please run /login"`、ログイン期限切れ =
+/// `"Failed to authenticate: this login reached its time limit ... Run `claude auth login` ..."`。
+/// どちらも exit 1・stderr 空・`"is_error":true`。`is_error` が true でない / `result` が
+/// 文字列でない / 空のときは None (= 従来の stderr 表示に任せる)。
+fn cli_error_result(stdout: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(extract_json(stdout.trim())?).ok()?;
+    if value["is_error"].as_bool() != Some(true) {
+        return None;
+    }
+    let message = value["result"].as_str()?.trim();
+    (!message.is_empty()).then(|| message.to_string())
+}
+
 impl ClaudeBackend {
     pub fn new(cfg: &AiConfig, log: &LogConfig) -> Self {
         let log_path = if log.enabled {
@@ -205,7 +220,25 @@ impl AiBackend for ClaudeBackend {
         // ターミナルコンテキストを含む prompt が ARG_MAX (~2MB) を超えると
         // execve() が E2BIG (`Argument list too long`, os error 7) で失敗するため。
 
-        let stdout = run_cli_capture_stdout("claude", &args, &prompt, &self.log_path)?;
+        let stdout = match run_cli_capture_stdout("claude", &args, &prompt, &self.log_path) {
+            Ok(stdout) => stdout,
+            // claude headless は認証切れ等の失敗理由を stderr でなく stdout の結果 JSON
+            // (`is_error` + `result`) に出して exit 1 で終わる。stderr が空のときだけそれを拾う
+            // (さもないと `AI CLI failed:` の後ろが空で原因不明になる)。stderr に何か出ている
+            // 失敗 (`[claude-code:<tag>]` マーカー等) は従来経路のまま変えない。
+            Err(AiError::NonZeroExit { stderr, stdout }) => {
+                let reported = stderr
+                    .trim()
+                    .is_empty()
+                    .then(|| cli_error_result(&stdout))
+                    .flatten();
+                return Err(match reported {
+                    Some(message) => AiError::CliReported { message },
+                    None => AiError::NonZeroExit { stderr, stdout },
+                });
+            }
+            Err(e) => return Err(e),
+        };
         let stdout_trimmed = stdout.trim();
 
         // claude CLIの出力にJSON以外のテキストが含まれる場合があるため、
@@ -272,6 +305,46 @@ impl AiBackend for ClaudeBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_error_result_extracts_reported_failure() {
+        // 実測 (2026-12、WSL2): ログイン期限切れ。exit 1・stderr 空で stdout にだけ理由が出る。
+        let expired = r#"{"terminal_reason":"api_error","is_error":true,"num_turns":1,"subtype":"success","api_error_status":null,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs","type":"result"}"#;
+        assert_eq!(
+            cli_error_result(expired).as_deref(),
+            Some(
+                "Failed to authenticate: this login reached its time limit and cannot be renewed. \
+                 Run `claude auth login` to sign in again, or use `claude setup-token` and set \
+                 CLAUDE_CODE_OAUTH_TOKEN for unattended jobs"
+            )
+        );
+        // 実測: 未ログイン (前後の空白・改行は無視)。
+        let not_logged_in = "\n{\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"Not logged in · Please run /login\",\"type\":\"result\"}\n";
+        assert_eq!(
+            cli_error_result(not_logged_in).as_deref(),
+            Some("Not logged in · Please run /login")
+        );
+    }
+
+    #[test]
+    fn cli_error_result_ignores_non_error_output() {
+        // is_error が true でない (成功 / 欠落) は拾わない。
+        assert_eq!(
+            cli_error_result(r#"{"is_error":false,"result":"hello"}"#),
+            None
+        );
+        assert_eq!(cli_error_result(r#"{"result":"hello"}"#), None);
+        // result が無い / 文字列でない / 空白のみは None (従来の stderr 表示に任せる)。
+        assert_eq!(cli_error_result(r#"{"is_error":true}"#), None);
+        assert_eq!(
+            cli_error_result(r#"{"is_error":true,"result":{"a":1}}"#),
+            None
+        );
+        assert_eq!(cli_error_result(r#"{"is_error":true,"result":"  "}"#), None);
+        // JSON でない / 空の stdout も None。
+        assert_eq!(cli_error_result("404 page not found"), None);
+        assert_eq!(cli_error_result(""), None);
+    }
 
     fn contains_tool(value: &str, tool: &str) -> bool {
         value.split(',').any(|t| t.trim() == tool)

@@ -470,6 +470,16 @@ pub enum AiError {
     Spawn(std::io::Error),
     NonZeroExit {
         stderr: String,
+        /// 失敗時の stdout 全文。表示には使わない (Display は stderr のみ)。
+        /// stdout の構造化出力で失敗理由を返す CLI (claude headless) が
+        /// backend 側で [`AiError::CliReported`] に読み替えるための材料。
+        stdout: String,
+    },
+    /// CLI が非ゼロ終了しつつ、stdout の構造化出力で具体的な失敗理由 (原因 + 対処) を
+    /// 自分で報告したケース (claude headless の `{"is_error":true,"result":"..."}`)。
+    /// 文面が既に具体的なので、表示側は汎用ヒント (login or usage limit) を足さない。
+    CliReported {
+        message: String,
     },
     EmptyOutput {
         stderr: String,
@@ -489,7 +499,8 @@ impl fmt::Display for AiError {
         match self {
             AiError::Cancelled => write!(f, "Cancelled"),
             AiError::Spawn(e) => write!(f, "failed to spawn AI CLI: {e}"),
-            AiError::NonZeroExit { stderr } => write!(f, "AI CLI failed: {stderr}"),
+            AiError::NonZeroExit { stderr, .. } => write!(f, "AI CLI failed: {stderr}"),
+            AiError::CliReported { message } => write!(f, "AI CLI failed: {message}"),
             AiError::EmptyOutput { stderr } => {
                 write!(f, "AI CLI returned empty output. stderr: {stderr}")
             }
