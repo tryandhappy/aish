@@ -534,10 +534,17 @@ impl AiConversation<'_> {
 fn format_ai_error(kind: ai::BackendKind, error: &ai::AiError) -> String {
     // CLI 自身が stdout で報告した失敗理由 (claude headless の `result`)。文面が原因と対処を
     // 既に含むので汎用ヒントは足さない。JSON 文字列を復号した物なので制御文字は可視化する。
-    if let ai::AiError::CliReported { .. } = error {
+    if let ai::AiError::CliReported { message } = error {
         let text = error.to_string();
         let safe: Vec<String> = text.lines().map(ui::visualize_control_line).collect();
-        return format!("[{}] {}", kind.as_str(), safe.join("\n"));
+        let mut out = format!("[{}] {}", kind.as_str(), safe.join("\n"));
+        // claude の文面が `/login` を案内していると aish プロンプトで打ちたくなるが、
+        // aish では AI への通常プロンプトになるだけでログインできないので補足する。
+        if kind == ai::BackendKind::Claude && mentions_login_command(message) {
+            out.push('\n');
+            out.push_str(LOGIN_COMMAND_HINT);
+        }
+        return out;
     }
     let text = error.to_string();
     if let Some(tag) = claude_error_tag(&text) {
@@ -559,6 +566,30 @@ fn format_ai_error(kind: ai::BackendKind, error: &ai::AiError) -> String {
         "[{}] {text}\nPlease check your login or usage limit.",
         kind.as_str()
     )
+}
+
+/// claude の失敗文面が `/login` を案内しているときに添える補足 (英語固定)。
+/// 「local terminal」と書くのは、SSH 接続中の aish ではシェルプロンプトが接続先サーバで、
+/// そこで `claude` を起動しても意味が無いため (claude はクライアント側で動く)。
+const LOGIN_COMMAND_HINT: &str =
+    "/login does not work at the aish prompt. Run `claude` in a local terminal and log in there.";
+
+/// 文面が claude のスラッシュコマンド `/login` に言及しているか (純関数)。
+/// URL の一部 (`https://example.com/login`) や別コマンド (`/login-foo`) を拾わないよう、
+/// 直前は「先頭 / 空白 / 引用符・括弧」、直後は「末尾 / 英数字・`/`・`-`・`_` 以外」に限る。
+fn mentions_login_command(message: &str) -> bool {
+    const CMD: &str = "/login";
+    message.match_indices(CMD).any(|(i, _)| {
+        let before_ok = message[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '('));
+        let after_ok = message[i + CMD.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '/' | '-' | '_')));
+        before_ok && after_ok
+    })
 }
 
 /// claude CLI headless が stderr 先頭に出すマーカー `[claude-code:<tag>] ...` から
@@ -1083,6 +1114,43 @@ mod tests {
             format_ai_error(ai::BackendKind::Claude, &error),
             "[claude] AI CLI failed: line1^[[2Kx\nline2^Mz"
         );
+    }
+
+    #[test]
+    fn ai_error_message_adds_login_hint_when_claude_suggests_slash_login() {
+        // 実測 (2026-12): 未ログインの claude は `/login` を案内する。aish では効かないので補足。
+        let error = ai::AiError::CliReported {
+            message: "Not logged in · Please run /login".to_string(),
+        };
+        assert_eq!(
+            format_ai_error(ai::BackendKind::Claude, &error),
+            "[claude] AI CLI failed: Not logged in · Please run /login\n\
+             /login does not work at the aish prompt. \
+             Run `claude` in a local terminal and log in there."
+        );
+        // `claude auth login` を案内する文面 (期限切れ) は対処が既に正しいので補足しない。
+        let error = ai::AiError::CliReported {
+            message: "Failed to authenticate. Run `claude auth login` to sign in again".to_string(),
+        };
+        assert_eq!(
+            format_ai_error(ai::BackendKind::Claude, &error),
+            "[claude] AI CLI failed: Failed to authenticate. Run `claude auth login` to sign in again"
+        );
+    }
+
+    #[test]
+    fn mentions_login_command_matches_only_the_slash_command() {
+        assert!(mentions_login_command("Not logged in · Please run /login"));
+        assert!(mentions_login_command("/login"));
+        assert!(mentions_login_command("Run `/login` first."));
+        assert!(mentions_login_command("Please run /login."));
+        assert!(mentions_login_command("try (/login) again"));
+        // URL の一部・別コマンド・パスは対象外。
+        assert!(!mentions_login_command("see https://example.com/login"));
+        assert!(!mentions_login_command("run /login-status"));
+        assert!(!mentions_login_command("open /login/callback"));
+        assert!(!mentions_login_command("Run `claude auth login`"));
+        assert!(!mentions_login_command(""));
     }
 
     #[test]
